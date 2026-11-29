@@ -30597,6 +30597,12 @@ var TerminusSettingTab = class extends import_obsidian32.PluginSettingTab {
       })
     );
     this.displayClaudeAuthTokenSetting(containerEl);
+    new import_obsidian32.Setting(containerEl).setName("Support").setHeading();
+    new import_obsidian32.Setting(containerEl).setName("Buy me a coffee").setDesc("Terminus is free and built by one person. If it saves you time, a coffee helps keep it going.").addButton(
+      (btn) => btn.setButtonText("Buy me a coffee").onClick(() => {
+        window.open("https://buymeacoffee.com/notenerd", "_blank");
+      })
+    );
   }
   /** Settings apply immediately -- `getClaudeBin()`/`this.plugin.settings`
    *  are both read live by every headless call, nothing here is cached --

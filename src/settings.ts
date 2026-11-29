@@ -814,6 +814,16 @@ export class TerminusSettingTab extends PluginSettingTab {
       );
 
     this.displayClaudeAuthTokenSetting(containerEl);
+
+    new Setting(containerEl).setName("Support").setHeading();
+    new Setting(containerEl)
+      .setName("Buy me a coffee")
+      .setDesc("Terminus is free and built by one person. If it saves you time, a coffee helps keep it going.")
+      .addButton((btn) =>
+        btn.setButtonText("Buy me a coffee").onClick(() => {
+          window.open("https://buymeacoffee.com/notenerd", "_blank");
+        })
+      );
   }
 
   /** Settings apply immediately -- `getClaudeBin()`/`this.plugin.settings`
