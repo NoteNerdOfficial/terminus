@@ -1,0 +1,164 @@
+<!doctype html>
+<!--
+  Terminus cover shots, 1920x1200 (screenshots/cover-*.png). Render one at a time with
+  ?cover=review|notes|browser
+  (served over http so the captures load), then screenshot the viewport.
+  The images beside it are captures of a 1600x946 Obsidian window in the
+  demo vault; crops and callout coordinates are in that window's CSS pixels,
+  whatever the image's pixel size.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, initial-scale=1">
+<title>Terminus covers</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,800&family=JetBrains+Mono:wght@500;700&display=block" rel="stylesheet">
+<style>
+  :root {
+    --paper: #ecE9e3;
+    --ink: #141316;
+    --muted: #6d6a72;
+    --faint: #8f8b93;
+    --violet: #8b5cf6;
+    --violet-ink: #6d3fe0;
+    --rule: #cfcac2;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1920px; height: 1200px; overflow: hidden; }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Bricolage Grotesque", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    position: relative;
+  }
+  /* A faint dot grid, like a terminal's cell grid, fading out to the right. */
+  body::before {
+    content: "";
+    position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(20, 19, 22, 0.09) 1.2px, transparent 1.6px);
+    background-size: 24px 24px;
+    mask-image: linear-gradient(to right, #000 0 32%, transparent 62%);
+    pointer-events: none;
+  }
+  .copy { position: absolute; left: 100px; top: 84px; width: 680px; z-index: 2; }
+  .kicker { display: flex; align-items: center; gap: 18px; font: 700 22px/1 "JetBrains Mono", monospace; letter-spacing: 0.16em; text-transform: uppercase; }
+  .tag { background: var(--violet); color: #fff; padding: 10px 12px 9px; border-radius: 3px; }
+  .ver { color: var(--muted); font-weight: 500; }
+  h1 {
+    margin-top: 40px;
+    font: 800 156px/0.9 "Bricolage Grotesque", sans-serif;
+    font-variation-settings: "opsz" 96;
+    letter-spacing: -0.042em;
+    margin-left: -6px;
+  }
+  /* The accent: a violet full stop, like the Multi-agent cover. */
+  h1 i { font-style: normal; color: var(--violet); }
+  .lede { margin-top: 44px; font-weight: 600; font-size: 36px; line-height: 1.18; letter-spacing: -0.02em; text-wrap: pretty; }
+  .notes { position: absolute; left: 100px; bottom: 84px; width: 600px; z-index: 2; }
+  .notes-head { font: 700 18px/1 "JetBrains Mono", monospace; letter-spacing: 0.2em; text-transform: uppercase; color: var(--faint); padding-bottom: 18px; border-bottom: 2px solid var(--ink); }
+  .note { display: grid; grid-template-columns: 58px 1fr; padding: 20px 0 19px; border-bottom: 1px solid var(--rule); }
+  .note b { font: 700 22px/1.4 "JetBrains Mono", monospace; color: var(--violet-ink); }
+  .note div { font-weight: 600; font-size: 29px; line-height: 1.2; letter-spacing: -0.015em; }
+  .note span { display: block; margin-top: 6px; color: var(--muted); font-weight: 500; font-size: 20px; line-height: 1.35; letter-spacing: 0; }
+
+  /* The screenshot, bleeding off the right and bottom edges. */
+  .shot { position: absolute; z-index: 1; border-radius: 14px; overflow: hidden; background: #1e1e1e;
+    box-shadow: 0 40px 80px -20px rgba(20, 19, 22, 0.45), 0 14px 28px rgba(20, 19, 22, 0.22);
+    outline: 1px solid rgba(20, 19, 22, 0.25); }
+  .shot img { position: absolute; display: block; }
+  .slab { position: absolute; z-index: 0; background: var(--violet); border-radius: 28px 0 0 0; }
+  .pin {
+    position: absolute; z-index: 3; width: 48px; height: 48px; margin: -24px 0 0 -24px;
+    border-radius: 50%; background: var(--violet); color: #fff;
+    font: 700 22px/48px "JetBrains Mono", monospace; text-align: center;
+    box-shadow: 0 0 0 5px var(--paper), 0 10px 22px rgba(0,0,0,0.45);
+  }
+  .ring { position: absolute; z-index: 3; border: 3px solid var(--violet); border-radius: 10px; box-shadow: 0 0 0 3px rgba(236, 233, 227, 0.55), 0 0 24px rgba(139, 92, 246, 0.45); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const COVERS = {
+  review: {
+    tag: "New", ver: "Terminus 1.0.52",
+    title: "Click to<br>comment<i>.</i>",
+    lede: "Click anything on a page, say what should change, and Claude does it. Then you check the fix.",
+    notesHead: "In the browser",
+    notes: [
+      ["Change, Question or Keep", "Ask for an edit, ask about it, or tell Claude to leave it alone."],
+      ["Answers beside the page", "Each reply sits under its comment, with Looks right or Not yet."],
+      ["Pins that stay put", "On the element, through scrolls, reloads, slides and sheets."],
+    ],
+    img: "review-src.png",
+    // Crop of the 1600x946 window, in CSS px, and where it lands on the cover.
+    crop: { x: 426, y: 40, w: 974, h: 906 }, box: { left: 820, top: 250, width: 1080 },
+    slab: { left: 1640, top: 170, width: 380, height: 1100 },
+    pins: [ { n: 1, x: 498, y: 680 }, { n: 2, x: 1074, y: 322 }, { n: 3, x: 700, y: 532 } ],
+    rings: [ { x: 521, y: 663, w: 314, h: 34 }, { x: 1101, y: 274, w: 279, h: 98 }, { x: 644, y: 519, w: 26, h: 26 } ],
+  },
+  notes: {
+    tag: "New", ver: "Terminus 1.0.52",
+    title: "Mark up<br>any note<i>.</i>",
+    lede: "Select text in a note and leave Claude a comment. It goes to the session you pick, with the rest.",
+    notesHead: "In your notes",
+    notes: [
+      ["Select, then pick a type", "Change asks for an edit. Question asks without touching the note."],
+      ["Keep puts a lock on it", "Claude's edits are checked against every passage you kept."],
+      ["Sent together", "Comments queue on the session's card and go as one message."],
+    ],
+    img: "note-review-src.png",
+    crop: { x: 426, y: 40, w: 1174, h: 720 }, box: { left: 800, top: 300, width: 1180 },
+    slab: { left: 1600, top: 220, width: 420, height: 1100 },
+    pins: [ { n: 1, x: 648, y: 375 }, { n: 2, x: 454, y: 292 }, { n: 3, x: 1150, y: 441 } ],
+    rings: [ { x: 662, y: 357, w: 316, h: 36 }, { x: 480, y: 281, w: 113, h: 22 }, { x: 1166, y: 428, w: 394, h: 27 } ],
+  },
+  browser: {
+    tag: "New", ver: "Terminus 1.0.52",
+    title: "A browser<br>Claude drives<i>.</i>", titleSize: 118,
+    lede: "Claude gets its own browser beside its terminal, clicks through what it just built, and checks it works.",
+    notesHead: "In the agent browser",
+    notes: [
+      ["You see who's driving", "The strip above the page names the session at the wheel."],
+      ["It uses the page like you would", "Types, picks from menus and clicks, with a cursor of its own."],
+      ["It checks its own work", "Its companion cheers when the page shows what it waited for."],
+    ],
+    img: "browser-src.png",
+    // Just the browser pane; the terminal beside it is left out.
+    crop: { x: 822, y: 40, w: 560, h: 440 }, box: { left: 840, top: 250, width: 1100 },
+    slab: { left: 1580, top: 180, width: 440, height: 1100 },
+    pins: [ { n: 1, x: 822, y: 94 }, { n: 2, x: 818, y: 234 }, { n: 3, x: 1104, y: 332 } ],
+    rings: [ { x: 830, y: 82, w: 302, h: 24 }, { x: 842, y: 194, w: 196, h: 80 }, { x: 958, y: 308, w: 128, h: 48 } ],
+  },
+};
+
+const key = new URLSearchParams(location.search).get("cover") || "review";
+const c = COVERS[key];
+const scale = c.box.width / c.crop.w;            // cover px per window CSS px
+const boxH = Math.round(c.crop.h * scale);
+const at = (x, y) => ({ left: c.box.left + (x - c.crop.x) * scale, top: c.box.top + (y - c.crop.y) * scale });
+
+document.getElementById("root").innerHTML = `
+  <div class="copy">
+    <div class="kicker"><span class="tag">${c.tag}</span><span class="ver">${c.ver}</span></div>
+    <h1${c.titleSize ? ` style="font-size:${c.titleSize}px"` : ""}>${c.title}</h1>
+    <p class="lede">${c.lede}</p>
+  </div>
+  <div class="notes">
+    <div class="notes-head">${c.notesHead}</div>
+    ${c.notes.map(([h, s], i) => `<div class="note"><b>0${i + 1}</b><div>${h}<span>${s}</span></div></div>`).join("")}
+  </div>
+  <div class="slab" style="left:${c.slab.left}px;top:${c.slab.top}px;width:${c.slab.width}px;height:${c.slab.height}px"></div>
+  <div class="shot" style="left:${c.box.left}px;top:${c.box.top}px;width:${c.box.width}px;height:${boxH}px">
+    <img src="${c.img}" style="width:${1600 * scale}px;left:${-c.crop.x * scale}px;top:${-c.crop.y * scale}px">
+  </div>
+  ${c.rings.map((r) => { const p = at(r.x, r.y); return `<div class="ring" style="left:${p.left}px;top:${p.top}px;width:${r.w * scale}px;height:${r.h * scale}px"></div>`; }).join("")}
+  ${c.pins.map((p) => { const q = at(p.x, p.y); return `<div class="pin" style="left:${q.left}px;top:${q.top}px">${p.n}</div>`; }).join("")}
+`;
+document.fonts.ready.then(() => document.body.setAttribute("data-ready", "1"));
+</script>
+</body>
+</html>

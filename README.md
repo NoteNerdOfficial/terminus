@@ -31,6 +31,20 @@ Terminus opens in the **Multi-agent experience**: an Agent inbox with a card per
   <img src="screenshots/prefer-classic.png" alt="Prefer Classic? Switch any time in Settings, Terminus, Experience" width="900">
 </p>
 
+### New: comment on pages and notes, and a browser Claude drives
+
+<p align="center">
+  <a href="#review-pages-with-claude"><img src="screenshots/cover-review.png" alt="Click to comment: in the Terminus browser, a Change, Question or Keep comment on a page element, Claude's answer beside it, and pins that stay on the element" width="900"></a>
+</p>
+
+<p align="center">
+  <a href="#review-notes-with-claude"><img src="screenshots/cover-notes.png" alt="Mark up any note: a comment type picked on selected text, a kept line with a lock, and queued comments sent to a session together" width="900"></a>
+</p>
+
+<p align="center">
+  <a href="#agent-browser"><img src="screenshots/cover-browser.png" alt="A browser Claude drives: the agent browser with the strip naming the session driving it, a sign-up form it filled in, and its companion finding the result it waited for" width="900"></a>
+</p>
+
 ## Contents
 
 - [Choose your experience](#choose-your-experience): Classic or Multi-agent, and how to switch
