@@ -96,6 +96,15 @@ export class AgentBrowserView extends ItemView {
   private cursor: AgentCursor | null = null;
   private actingTimer = 0;
   private sourceTimer = 0;
+  /** Vault files changed since the page was last brought up to date. */
+  private readonly changedFiles = new Set<string>();
+  /** Off, a change to the page's files marks Reload instead of reloading.
+   *  Per tab and never saved, so it can't stay off unnoticed. */
+  private liveReload = true;
+  /** Whether the page's files changed since it last loaded. */
+  private stale = false;
+  private reloadButton: HTMLElement | null = null;
+  private liveReloadButton: HTMLElement | null = null;
   /** A reload in progress, and whether another was asked for meanwhile. */
   private reloading: Promise<void> | null = null;
   private reloadAgain = false;
@@ -199,7 +208,11 @@ export class AgentBrowserView extends ItemView {
     this.reviewButton.addEventListener("click", () => void this.review?.togglePicking());
     this.notesButton = this.barButton(bar, "messages-square", "Comments", () => this.review?.toggleTray());
     this.notesButton.addClass("terminus-agent-browser-notes");
-    this.barButton(bar, "rotate-cw", "Reload", () => void this.reloadReporting());
+    this.liveReloadButton = this.barButton(bar, "refresh-cw", "Live reload", () => this.toggleLiveReload());
+    this.liveReloadButton.addClass("terminus-agent-browser-live-reload");
+    this.reloadButton = this.barButton(bar, "rotate-cw", "Reload", () => void this.reloadReporting());
+    this.reloadButton.addClass("terminus-agent-browser-reload");
+    this.renderReloadButtons();
     this.noticeEl = contentEl.createDiv({ cls: "terminus-agent-browser-notice" });
     this.noticeEl.hide();
 
@@ -372,19 +385,66 @@ export class AgentBrowserView extends ItemView {
     }
   }
 
-  /** From AgentBrowser when a file the page is built from changes: reloads
-   *  it once the writes have settled. */
-  sourceChanged(source: string): void {
+  /**
+   * From AgentBrowser when a file the page is built from changes (its vault
+   * path): once the writes have settled, reloads the page, unless its site
+   * says the page shows the change already, as Vault Publisher's Edit mode
+   * does. With live reload off, Reload is marked instead.
+   */
+  sourceChanged(source: string, vaultPath: string): void {
+    this.changedFiles.add(vaultPath);
     window.clearTimeout(this.sourceTimer);
     const delay = /\.md$/i.test(source) ? NOTE_SETTLE_MS : SOURCE_SETTLE_MS;
-    const fire = (): void => {
+    const fire = async (): Promise<void> => {
       if (this.review?.isComposing) {
-        this.sourceTimer = window.setTimeout(fire, COMPOSING_RETRY_MS);
+        this.sourceTimer = window.setTimeout(() => void fire(), COMPOSING_RETRY_MS);
         return;
       }
-      void this.reloadReporting();
+      const url = this.currentUrl();
+      const changed = [...this.changedFiles];
+      this.changedFiles.clear();
+      if (!url || !(await this.browser.sitePageNeedsReload(this, url, changed))) return;
+      if (this.liveReload) {
+        void this.reloadReporting();
+      } else {
+        this.stale = true;
+        this.renderReloadButtons();
+      }
     };
-    this.sourceTimer = window.setTimeout(fire, delay);
+    this.sourceTimer = window.setTimeout(() => void fire(), delay);
+  }
+
+  /** Whether the page reloads by itself when its files change. */
+  get liveReloading(): boolean {
+    return this.liveReload;
+  }
+
+  /** Turning it back on catches up with what changed while it was off. */
+  toggleLiveReload(): void {
+    this.liveReload = !this.liveReload;
+    this.renderReloadButtons();
+    if (this.liveReload && this.stale) void this.reloadReporting();
+  }
+
+  private renderReloadButtons(): void {
+    const live = this.liveReload;
+    if (this.liveReloadButton) {
+      setIcon(this.liveReloadButton, live ? "refresh-cw" : "refresh-cw-off");
+      // Highlighted when off, the state to notice.
+      this.liveReloadButton.toggleClass("is-active", !live);
+      this.liveReloadButton.setAttr("aria-pressed", String(live));
+      const label = live
+        ? "Live reload is on: the page reloads when its files change. Click to turn off"
+        : "Live reload is off: changes to the page's files wait for Reload. Click to turn on";
+      this.liveReloadButton.setAttr("aria-label", label);
+      setTooltip(this.liveReloadButton, label);
+    }
+    if (this.reloadButton) {
+      this.reloadButton.toggleClass("is-stale", this.stale);
+      const label = this.stale ? "Reload: the page's files have changed" : "Reload";
+      this.reloadButton.setAttr("aria-label", label);
+      setTooltip(this.reloadButton, label);
+    }
   }
 
   /**
@@ -447,6 +507,10 @@ export class AgentBrowserView extends ItemView {
     if (url !== "about:blank" && !inPage) {
       if (this.loadedOnce) this.express("wow");
       this.loadedOnce = true;
+      if (this.stale) {
+        this.stale = false;
+        this.renderReloadButtons();
+      }
     }
     this.state.url = url;
     this.renderStrip();

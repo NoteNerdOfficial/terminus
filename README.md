@@ -310,7 +310,7 @@ Comments last for the Obsidian session and come back when you reopen the page; n
 
 **Pins stay on what you commented on.** A pin follows its element as the page scrolls and reflows, and finds it again by its text after a reload or an edit, even if it moved. It stays on its slide in a deck, its screen in a prototype, its dialog or sheet, and inside a device frame. When a comment's element isn't showing, its card says where it is, such as "On slide 3 of 5", and **Show on the page** takes you there: it opens the page, turns the deck, or switches the frame's screen. A sheet or menu you opened by clicking can be reopened with **Retrace**, which repeats your last clicks. If the element is gone or now appears twice, the pin stays where you dropped it, dashed, and the card says why.
 
-**Edits show up.** When a page comes from a file in your vault, the browser reloads it when that file, or a stylesheet or script beside it, changes, so Claude's edits appear as they land. **Reload** asks the site to bring its copy up to date first, so a Vault Publisher preview of a note is rebuilt after the note changes.
+**Edits show up.** When a page comes from a file in your vault, the browser reloads it when that file, or a stylesheet or script beside it, changes, so Claude's edits appear as they land. **Reload** asks the site to bring its copy up to date first, so a Vault Publisher preview of a note is rebuilt after the note changes. A page that edits its own file, such as one in Vault Publisher's Edit mode, isn't reloaded for its own edits, so you stay on the slide or scroll position you were editing. To stop reloads for a while, turn off **Live reload** in the bar: a dot on **Reload** then tells you the page's files have changed. It's per tab, and on again in a new one.
 
 **Open pages yourself.** You don't need an agent to use the browser: **Open a local page in the browser** in the command palette opens a localhost address (a dev server, say) or a site another plugin offers. This works whether or not agents may use the browser; that setting only governs what agents can do. For Claude to answer in the browser itself, turn on **Let agents use a browser**; without it, your comments still reach Claude as a message, and it replies in the terminal.
 
@@ -326,6 +326,7 @@ if (terminus?.version >= 1) {
       open: async () => startServer(), // returns http://127.0.0.1:<port>/?token=…
       sourceFor: (pageUrl) => null, // optional: the vault file behind a page
       refresh: async (pageUrl) => {}, // optional: bring the page up to date before Reload
+      shouldReload: async (pageUrl, vaultPath) => true, // optional: false when the page already shows that file's change
     })
   );
 }

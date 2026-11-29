@@ -27906,7 +27906,8 @@ var BrowserSiteRegistry = class {
       description: typeof site.description === "string" ? site.description.trim().slice(0, 300) : void 0,
       open: () => site.open(),
       sourceFor: typeof site.sourceFor === "function" ? (url) => site.sourceFor(url) : void 0,
-      refresh: typeof site.refresh === "function" ? (url) => Promise.resolve(site.refresh(url)) : void 0
+      refresh: typeof site.refresh === "function" ? (url) => Promise.resolve(site.refresh(url)) : void 0,
+      shouldReload: typeof site.shouldReload === "function" ? (url, path) => Promise.resolve(site.shouldReload(url, path)) : void 0
     };
     this.sites.set(site.id, entry);
     this.changed();
@@ -27939,6 +27940,17 @@ var BrowserSiteRegistry = class {
     }
   }
 };
+async function siteNeedsReload(site, pageUrl, vaultPaths) {
+  if (!(site == null ? void 0 : site.shouldReload) || vaultPaths.length === 0) return true;
+  for (const path of vaultPaths) {
+    try {
+      if (await site.shouldReload(pageUrl, path) !== false) return true;
+    } catch (e) {
+      return true;
+    }
+  }
+  return false;
+}
 function withoutQuery(url) {
   const cut = url.search(/[?#]/);
   return cut === -1 ? url : url.slice(0, cut);
@@ -27978,6 +27990,15 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.cursor = null;
     this.actingTimer = 0;
     this.sourceTimer = 0;
+    /** Vault files changed since the page was last brought up to date. */
+    this.changedFiles = /* @__PURE__ */ new Set();
+    /** Off, a change to the page's files marks Reload instead of reloading.
+     *  Per tab and never saved, so it can't stay off unnoticed. */
+    this.liveReload = true;
+    /** Whether the page's files changed since it last loaded. */
+    this.stale = false;
+    this.reloadButton = null;
+    this.liveReloadButton = null;
     /** A reload in progress, and whether another was asked for meanwhile. */
     this.reloading = null;
     this.reloadAgain = false;
@@ -28071,7 +28092,11 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
       return (_a8 = this.review) == null ? void 0 : _a8.toggleTray();
     });
     this.notesButton.addClass("terminus-agent-browser-notes");
-    this.barButton(bar, "rotate-cw", "Reload", () => void this.reloadReporting());
+    this.liveReloadButton = this.barButton(bar, "refresh-cw", "Live reload", () => this.toggleLiveReload());
+    this.liveReloadButton.addClass("terminus-agent-browser-live-reload");
+    this.reloadButton = this.barButton(bar, "rotate-cw", "Reload", () => void this.reloadReporting());
+    this.reloadButton.addClass("terminus-agent-browser-reload");
+    this.renderReloadButtons();
     this.noticeEl = contentEl.createDiv({ cls: "terminus-agent-browser-notice" });
     this.noticeEl.hide();
     const body = contentEl.createDiv({ cls: "terminus-agent-browser-body" });
@@ -28221,20 +28246,61 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
       new import_obsidian26.Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8e3);
     }
   }
-  /** From AgentBrowser when a file the page is built from changes: reloads
-   *  it once the writes have settled. */
-  sourceChanged(source) {
+  /**
+   * From AgentBrowser when a file the page is built from changes (its vault
+   * path): once the writes have settled, reloads the page, unless its site
+   * says the page shows the change already, as Vault Publisher's Edit mode
+   * does. With live reload off, Reload is marked instead.
+   */
+  sourceChanged(source, vaultPath) {
+    this.changedFiles.add(vaultPath);
     window.clearTimeout(this.sourceTimer);
     const delay = /\.md$/i.test(source) ? NOTE_SETTLE_MS : SOURCE_SETTLE_MS;
-    const fire = () => {
+    const fire = async () => {
       var _a7;
       if ((_a7 = this.review) == null ? void 0 : _a7.isComposing) {
-        this.sourceTimer = window.setTimeout(fire, COMPOSING_RETRY_MS);
+        this.sourceTimer = window.setTimeout(() => void fire(), COMPOSING_RETRY_MS);
         return;
       }
-      void this.reloadReporting();
+      const url = this.currentUrl();
+      const changed = [...this.changedFiles];
+      this.changedFiles.clear();
+      if (!url || !await this.browser.sitePageNeedsReload(this, url, changed)) return;
+      if (this.liveReload) {
+        void this.reloadReporting();
+      } else {
+        this.stale = true;
+        this.renderReloadButtons();
+      }
     };
-    this.sourceTimer = window.setTimeout(fire, delay);
+    this.sourceTimer = window.setTimeout(() => void fire(), delay);
+  }
+  /** Whether the page reloads by itself when its files change. */
+  get liveReloading() {
+    return this.liveReload;
+  }
+  /** Turning it back on catches up with what changed while it was off. */
+  toggleLiveReload() {
+    this.liveReload = !this.liveReload;
+    this.renderReloadButtons();
+    if (this.liveReload && this.stale) void this.reloadReporting();
+  }
+  renderReloadButtons() {
+    const live = this.liveReload;
+    if (this.liveReloadButton) {
+      (0, import_obsidian26.setIcon)(this.liveReloadButton, live ? "refresh-cw" : "refresh-cw-off");
+      this.liveReloadButton.toggleClass("is-active", !live);
+      this.liveReloadButton.setAttr("aria-pressed", String(live));
+      const label = live ? "Live reload is on: the page reloads when its files change. Click to turn off" : "Live reload is off: changes to the page's files wait for Reload. Click to turn on";
+      this.liveReloadButton.setAttr("aria-label", label);
+      (0, import_obsidian26.setTooltip)(this.liveReloadButton, label);
+    }
+    if (this.reloadButton) {
+      this.reloadButton.toggleClass("is-stale", this.stale);
+      const label = this.stale ? "Reload: the page's files have changed" : "Reload";
+      this.reloadButton.setAttr("aria-label", label);
+      (0, import_obsidian26.setTooltip)(this.reloadButton, label);
+    }
   }
   /**
    * Runs an agent's click without taking the user's keyboard focus: a click
@@ -28294,6 +28360,10 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     if (url !== "about:blank" && !inPage) {
       if (this.loadedOnce) this.express("wow");
       this.loadedOnce = true;
+      if (this.stale) {
+        this.stale = false;
+        this.renderReloadButtons();
+      }
     }
     this.state.url = url;
     this.renderStrip();
@@ -32399,8 +32469,17 @@ var AgentBrowser = class {
       const url = view.currentUrl();
       if (!url) continue;
       const source = this.sourceFor(view, url);
-      if (source && paths.some((path) => pageDependsOn(source, path, bases))) view.sourceChanged(source);
+      if (source && paths.some((path) => pageDependsOn(source, path, bases))) view.sourceChanged(source, vaultPath);
     }
+  }
+  /**
+   * Whether changes to these vault files need the page reloaded: a
+   * registered site may say its page already shows them (see
+   * BrowserSite.shouldReload). Any other page always does.
+   */
+  sitePageNeedsReload(view, url, vaultPaths) {
+    const site = view.registeredSiteId ? this.registry.get(view.registeredSiteId) : void 0;
+    return siteNeedsReload(site, url, vaultPaths);
   }
   /**
    * Brings a registered site's page up to date before it's reloaded (see

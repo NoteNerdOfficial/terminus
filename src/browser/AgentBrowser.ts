@@ -17,7 +17,7 @@ import { AGENT_BROWSER_PARTITION, AGENT_BROWSER_VIEW_TYPE, AgentBrowserView } fr
 import { isAllowedBrowserUrl, parseServeRequest } from "./policy";
 import { ReviewBook, composeReviewPrompt, siteOfPageKey, type ReviewNote } from "./review";
 import { pageDependsOn } from "./pageFiles";
-import { BrowserSiteRegistry, withoutQuery } from "./sites";
+import { BrowserSiteRegistry, siteNeedsReload, withoutQuery } from "./sites";
 import { StaticSites } from "./StaticSites";
 
 export type BrowserPlacement = "tab" | "split-right" | "split-down";
@@ -85,8 +85,18 @@ export class AgentBrowser {
       const url = view.currentUrl();
       if (!url) continue;
       const source = this.sourceFor(view, url);
-      if (source && paths.some((path) => pageDependsOn(source, path, bases))) view.sourceChanged(source);
+      if (source && paths.some((path) => pageDependsOn(source, path, bases))) view.sourceChanged(source, vaultPath);
     }
+  }
+
+  /**
+   * Whether changes to these vault files need the page reloaded: a
+   * registered site may say its page already shows them (see
+   * BrowserSite.shouldReload). Any other page always does.
+   */
+  sitePageNeedsReload(view: AgentBrowserView, url: string, vaultPaths: string[]): Promise<boolean> {
+    const site = view.registeredSiteId ? this.registry.get(view.registeredSiteId) : undefined;
+    return siteNeedsReload(site, url, vaultPaths);
   }
 
   /**

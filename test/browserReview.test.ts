@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { BrowserSiteRegistry, withoutQuery } from "../src/browser/sites";
+import { BrowserSiteRegistry, siteNeedsReload, withoutQuery } from "../src/browser/sites";
 import { ReviewBook, composeReviewPrompt, diffFingerprints, elementLabel, inlineCode, siteOfPageKey, type PickedElement } from "../src/browser/review";
 
 const BUTTON: PickedElement = {
@@ -58,6 +58,38 @@ describe("site registry", () => {
     assert.throws(() => registry.register({ ...site, id: "Has Spaces" }));
     assert.throws(() => registry.register({ ...site, id: "../x" }));
     assert.throws(() => registry.register({ id: "ok", name: "x" } as never));
+  });
+
+  it("asks a site whether a changed file needs a reload", async () => {
+    const page = "http://127.0.0.1:5000/deck.html";
+    const registry = new BrowserSiteRegistry();
+    const asked: string[] = [];
+    registry.register({
+      ...site,
+      shouldReload: (url: string, path: string) => {
+        asked.push(`${url} ${path}`);
+        return path !== "Site/deck.html";
+      },
+    });
+    const registered = registry.get(site.id);
+    // The page shows its own edit: no reload.
+    assert.equal(await siteNeedsReload(registered, page, ["Site/deck.html"]), false);
+    assert.deepEqual(asked, [`${page} Site/deck.html`]);
+    // Any one file the page doesn't show is enough for a reload.
+    assert.equal(await siteNeedsReload(registered, page, ["Site/deck.html", "Site/deck.css"]), true);
+  });
+
+  it("reloads when the site can't say", async () => {
+    const page = "http://127.0.0.1:5000/deck.html";
+    assert.equal(await siteNeedsReload(undefined, page, ["a.html"]), true);
+    assert.equal(await siteNeedsReload({ ...site }, page, ["a.html"]), true);
+    const throws = { ...site, shouldReload: () => { throw new Error("no"); } };
+    assert.equal(await siteNeedsReload(throws, page, ["a.html"]), true);
+    const rejects = { ...site, shouldReload: async () => { throw new Error("no"); } };
+    assert.equal(await siteNeedsReload(rejects, page, ["a.html"]), true);
+    // Only false means no: anything else a site returns gets the reload.
+    const vague = { ...site, shouldReload: () => undefined as unknown as boolean };
+    assert.equal(await siteNeedsReload(vague, page, ["a.html"]), true);
   });
 
   it("drops the query (and its token) from a shown address", () => {

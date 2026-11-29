@@ -40,6 +40,14 @@ export interface BrowserSite {
    * user can act on; the page is reloaded either way.
    */
   refresh?(pageUrl: string): Promise<void>;
+  /**
+   * Optional: whether a change to a vault file the page depends on needs a
+   * reload. Return false when the page already shows it, as a page that
+   * edits its own file and updates itself in place does: a reload would
+   * throw away where the user was (a slide, a scroll position). Terminus
+   * reloads when this is missing, throws, or returns anything but false.
+   */
+  shouldReload?(pageUrl: string, vaultPath: string): Promise<boolean> | boolean;
 }
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -64,6 +72,8 @@ export class BrowserSiteRegistry {
       open: () => site.open(),
       sourceFor: typeof site.sourceFor === "function" ? (url) => site.sourceFor!(url) : undefined,
       refresh: typeof site.refresh === "function" ? (url) => Promise.resolve(site.refresh!(url)) : undefined,
+      shouldReload:
+        typeof site.shouldReload === "function" ? (url, path) => Promise.resolve(site.shouldReload!(url, path)) : undefined,
     };
     this.sites.set(site.id, entry);
     this.changed();
@@ -101,6 +111,24 @@ export class BrowserSiteRegistry {
       }
     }
   }
+}
+
+/**
+ * Whether a page needs a reload for changes to these vault files: yes
+ * unless the site says, for every one of them, that the page shows it
+ * already (BrowserSite.shouldReload). A site that can't say, or fails to,
+ * gets the reload.
+ */
+export async function siteNeedsReload(site: BrowserSite | undefined, pageUrl: string, vaultPaths: string[]): Promise<boolean> {
+  if (!site?.shouldReload || vaultPaths.length === 0) return true;
+  for (const path of vaultPaths) {
+    try {
+      if ((await site.shouldReload(pageUrl, path)) !== false) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
