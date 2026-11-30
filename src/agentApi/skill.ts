@@ -7,9 +7,63 @@ const MARKER = "<!-- Written by the Terminus plugin. Turning off agent control r
 /** Taught to Claude through `.claude/skills/terminus/SKILL.md` in the vault
  *  while agent control is on; the browser section only while agents may use
  *  the browser too. */
-export function skillMarkdown(browser: boolean): string {
-  return SKILL_MD.replace("{{DESCRIPTION_BROWSER}}", browser ? DESCRIPTION_BROWSER : "").replace("{{BROWSER}}\n", browser ? BROWSER_SECTION : "");
+export function skillMarkdown(browser: boolean, proactive = false, maxHelpers = 4): string {
+  return SKILL_MD.replace("{{DESCRIPTION_BROWSER}}", browser ? DESCRIPTION_BROWSER : "")
+    .replace("{{DESCRIPTION_PROACTIVE}}", proactive ? DESCRIPTION_PROACTIVE : "")
+    .replace("{{HELPERS}}", proactive ? HELPERS_PROACTIVE : HELPERS_ASKED)
+    .replace("{{PROACTIVE}}\n", proactive ? PROACTIVE_SECTION.replace("{{MAX_HELPERS}}", helperCount(maxHelpers)).replace("{{BROWSER_FIT}}", browser ? BROWSER_FIT : "") : "")
+    .replace("{{BROWSER}}\n", browser ? BROWSER_SECTION : "");
 }
+
+const HELPERS_ASKED = "Never message a session in a loop, and don't start more than one or two helpers for a task.";
+const HELPERS_PROACTIVE = "Never message a session in a loop. How many helpers to start is covered under \"Delegating on your own\" below.";
+
+const BROWSER_FIT = "- Checking UI work in the browser (clicking through a prototype) while you keep building: the user watches the helper test it in the pane beside you.\n";
+
+const DESCRIPTION_PROACTIVE = " The user has allowed delegating without being asked: also use it when a task suits a helper session (a long separate job, heavy reading, a fresh-eyes review, or several unrelated tasks).";
+
+/** The skill's guidance while the user lets agents delegate unasked. Kept
+ *  in step with SESSION_START_PROACTIVE, the short form every session gets. */
+const PROACTIVE_SECTION = `## Delegating on your own
+
+The user has turned on "Let agents delegate on their own", so you may \`delegate\` without being asked when a part of the work suits a helper. Good fits:
+
+- A long job that doesn't depend on what you're doing now, which would otherwise hold you up (tidying a folder of notes while you write something else).
+- Work that needs a lot of reading (summarizing many notes, checking every link), so it fills the helper's context instead of yours.
+- A fresh-eyes review of something you made: a session that didn't watch it being made reviews it more honestly.
+- A list of independent tasks, such as the cards in a board's column: one helper per task.
+- Two genuinely different ways to do something the user will choose between (two outlines, two rewrites): one helper per version, side by side, so they can compare and pick.
+- A sweeping or risky change (renaming across the vault, restructuring folders) that the user may want to watch and stop partway: in a helper, its changes also get their own card in the inbox.
+{{BROWSER_FIT}}- Work that will need the user's permission many times: the prompts land in the helper's terminal instead of interrupting your conversation.
+
+Do it yourself instead when the task is small (a helper takes longer to start than the work takes), when its steps depend on each other or on what you know, or when it's a quick lookup your own subagents can do.
+
+- Give each helper a complete task: it starts with none of your context. Say what to do, where, and what "done" looks like.
+- Run at most {{MAX_HELPERS}} at once (the user's limit on terminals you may open), and fewer if each will need the user's permission often. Start the next when one returns.
+- Before starting helpers, tell the user in a sentence what you're handing off and why, then carry on with your own part or end your turn. Results come back to you on their own.
+- Don't delegate what the user asked you to do yourself.
+
+`;
+
+/**
+ * Added to a Claude session's context when it starts (the SessionStart
+ * hook's output), so the option is in mind on every turn rather than only
+ * when the skill happens to load. Null when there's nothing to add: agent
+ * control or the option is off, or the terminal was opened by an agent and
+ * so can't open helpers of its own.
+ */
+export function sessionStartContext(active: boolean, proactive: boolean, agentDepth: number, maxHelpers: number): string | null {
+  if (!active || !proactive || agentDepth > 0) return null;
+  return SESSION_START_PROACTIVE.replace("{{MAX_HELPERS}}", helperCount(maxHelpers));
+}
+
+/** "one helper", "4 helpers": the user's "Terminals an agent may open". */
+function helperCount(max: number): string {
+  return max === 1 ? "one helper" : `${max} helpers`;
+}
+
+const SESSION_START_PROACTIVE =
+  "Terminus: the user lets you delegate work to helper Claude sessions without being asked (\"$TERMINUS_CLI\" delegate; see the terminus skill). Consider it when part of a task is a long separate job, needs a lot of reading, is a fresh-eyes review, or is one of several independent tasks. Do small or tightly linked work yourself. At most {{MAX_HELPERS}} at once; say what you're handing off before you do.";
 
 const DESCRIPTION_BROWSER = " Also open a prototype or a local dev server in a browser beside you and use it like a person would (read it, click, type, screenshot) -- use it to check UI work you've built, and to answer the review notes the user leaves on a page.";
 
@@ -56,7 +110,7 @@ Reply to every note you were sent, \`--fixed\` only when you changed something. 
 
 const SKILL_MD = `---
 name: terminus
-description: Control the Terminus terminal you're running in (an Obsidian plugin) -- open terminals beside you, run commands in them and read their output, notify the user, and message, wait on or delegate work to other Claude sessions in your group.{{DESCRIPTION_BROWSER}} Use when TERMINUS_CLI is set and a task would benefit from a separate terminal (a dev server, a watcher, a long test run), from parallel work in another Claude session, or from telling the user something needs them.
+description: Control the Terminus terminal you're running in (an Obsidian plugin) -- open terminals beside you, run commands in them and read their output, notify the user, and message, wait on or delegate work to other Claude sessions in your group.{{DESCRIPTION_BROWSER}} Use when TERMINUS_CLI is set and a task would benefit from a separate terminal (a dev server, a watcher, a long test run), from parallel work in another Claude session, or from telling the user something needs them.{{DESCRIPTION_PROACTIVE}}
 ---
 
 ${MARKER}
@@ -98,7 +152,7 @@ Open a terminal for anything long-running you'd otherwise background, so the use
 - \`prompt\` queues a message for a session, delivered once its current turn ends (\`--now\` types it into the running turn instead). The message says it came from you and your terminal id, so the other session can reply with \`prompt\`.
 - \`wait\` returns when the session is \`done\`, \`idle\`, \`blocked\` (waiting on the user) or \`ended\`; with \`--next-turn\`, when its next turn finishes. Keep \`--timeout\` under 110 seconds and call again if it times out.
 - Statuses: \`working\`, \`blocked\`, \`done\`, \`idle\`, \`ended\`, \`none\` (a plain shell).
-- Never message a session in a loop, and don't start more than one or two helpers for a task. You can't type into a session that's waiting on a permission prompt; that's the user's to answer.
+- {{HELPERS}} You can't type into a session that's waiting on a permission prompt; that's the user's to answer.
 
 ## Telling the user
 
@@ -109,6 +163,7 @@ Open a terminal for anything long-running you'd otherwise background, so the use
 
 Notify only for something the user would want to be interrupted for.
 
+{{PROACTIVE}}
 {{BROWSER}}
 ## Limits
 
@@ -122,7 +177,7 @@ function skillPath(vaultBasePath: string): string {
 /** Writes the skill while agent control is on, and removes Terminus's own
  *  copy when it's off. A file the user edited keeps the marker and is
  *  overwritten on the next write; one without the marker is theirs. */
-export async function provisionSkill(vaultBasePath: string, enabled: boolean, browser: boolean): Promise<void> {
+export async function provisionSkill(vaultBasePath: string, enabled: boolean, browser: boolean, proactive: boolean, maxHelpers: number): Promise<void> {
   const path = skillPath(vaultBasePath);
   const existing = await readTextFileIfExists(path);
   if (!enabled) {
@@ -130,7 +185,7 @@ export async function provisionSkill(vaultBasePath: string, enabled: boolean, br
     return;
   }
   if (existing !== null && !existing.includes(MARKER)) return;
-  const content = skillMarkdown(browser);
+  const content = skillMarkdown(browser, proactive, maxHelpers);
   if (existing === content) return;
   await makeDirRecursive(pathJoin(vaultBasePath, ".claude", "skills", "terminus"));
   await writeTextFile(path, content);

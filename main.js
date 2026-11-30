@@ -1156,15 +1156,17 @@ var ReviewServer = class {
     }
     if (req.url === "/turn-end" || req.url === "/notification" || req.url === "/session-event") {
       const parsed = await readOptionalJson(req, STATUS_BODY_MAX_BYTES);
+      let context = null;
       if (req.url === "/turn-end") {
         panel.onTurnEnd(parsed);
       } else if (req.url === "/notification") {
         panel.onNeedsAttention(parsed);
       } else if (isSessionEvent(parsed)) {
-        panel.onSessionEvent(parsed);
+        const returned = panel.onSessionEvent(parsed);
+        if (parsed.hook_event_name === "SessionStart" && typeof returned === "string") context = returned;
       }
       res.writeHead(200, { "Content-Type": "text/plain" });
-      res.end("");
+      res.end(context != null ? context : "");
       return;
     }
     let body;
@@ -1717,10 +1719,12 @@ exit 0
 # the shell inside a Terminus PTY panel, so it inherits TERMINUS_HOOK_PORT
 # and TERMINUS_HOOK_TOKEN from it, and does nothing at all outside one.
 #
-# Always exits 0, and never writes anything to stdout: SessionStart's and
-# UserPromptSubmit's stdout is added to Claude's context, and a status
-# update has no business putting anything there. An unreachable review
-# server just means this one event goes unrecorded.
+# Always exits 0. Prints only what the plugin answers, which is empty for
+# every event but SessionStart: SessionStart's and UserPromptSubmit's stdout
+# is added to Claude's context, and a status update has no business putting
+# anything there. At SessionStart the plugin may answer a short note for
+# that context (while agents may delegate on their own). An unreachable
+# review server just means this one event goes unrecorded.
 set -u
 
 INPUT="$(cat)"
@@ -1729,12 +1733,17 @@ if [ -z "\${TERMINUS_HOOK_TOKEN:-}" ] || [ -z "\${TERMINUS_HOOK_PORT:-}" ]; then
   exit 0
 fi
 
-curl -s -m 5 -o /dev/null \\
+# -f: an error page (403 for an expired token, say) prints nothing.
+CONTEXT="$(curl -s -f -m 5 \\
   -X POST "http://127.0.0.1:\${TERMINUS_HOOK_PORT}/session-event" \\
   -H "Authorization: Bearer \${TERMINUS_HOOK_TOKEN}" \\
   -H "Content-Type: application/json" \\
   --data-binary "$INPUT" \\
-  2>/dev/null
+  2>/dev/null)"
+
+if [ -n "$CONTEXT" ]; then
+  printf '%s\\n' "$CONTEXT"
+fi
 
 exit 0
 `, executable: true },
@@ -15662,7 +15671,7 @@ var xr2 = class extends B3 {
 };
 
 // src/views/TerminalView.ts
-var import_terminus_node_bridge16 = __toESM(require_dist());
+var import_terminus_node_bridge17 = __toESM(require_dist());
 
 // src/node/emitter.ts
 var TypedEmitter = class {
@@ -17801,6 +17810,163 @@ function optionalChoice(params, key, choices, fallback) {
   throw new ApiError("invalid_params", `"${key}" must be one of: ${choices.join(", ")}`);
 }
 
+// src/agentApi/skill.ts
+var import_terminus_node_bridge16 = __toESM(require_dist());
+var MARKER = "<!-- Written by the Terminus plugin. Turning off agent control removes this file. -->";
+function skillMarkdown(browser, proactive = false, maxHelpers = 4) {
+  return SKILL_MD.replace("{{DESCRIPTION_BROWSER}}", browser ? DESCRIPTION_BROWSER : "").replace("{{DESCRIPTION_PROACTIVE}}", proactive ? DESCRIPTION_PROACTIVE : "").replace("{{HELPERS}}", proactive ? HELPERS_PROACTIVE : HELPERS_ASKED).replace("{{PROACTIVE}}\n", proactive ? PROACTIVE_SECTION.replace("{{MAX_HELPERS}}", helperCount(maxHelpers)).replace("{{BROWSER_FIT}}", browser ? BROWSER_FIT : "") : "").replace("{{BROWSER}}\n", browser ? BROWSER_SECTION : "");
+}
+var HELPERS_ASKED = "Never message a session in a loop, and don't start more than one or two helpers for a task.";
+var HELPERS_PROACTIVE = 'Never message a session in a loop. How many helpers to start is covered under "Delegating on your own" below.';
+var BROWSER_FIT = "- Checking UI work in the browser (clicking through a prototype) while you keep building: the user watches the helper test it in the pane beside you.\n";
+var DESCRIPTION_PROACTIVE = " The user has allowed delegating without being asked: also use it when a task suits a helper session (a long separate job, heavy reading, a fresh-eyes review, or several unrelated tasks).";
+var PROACTIVE_SECTION = `## Delegating on your own
+
+The user has turned on "Let agents delegate on their own", so you may \`delegate\` without being asked when a part of the work suits a helper. Good fits:
+
+- A long job that doesn't depend on what you're doing now, which would otherwise hold you up (tidying a folder of notes while you write something else).
+- Work that needs a lot of reading (summarizing many notes, checking every link), so it fills the helper's context instead of yours.
+- A fresh-eyes review of something you made: a session that didn't watch it being made reviews it more honestly.
+- A list of independent tasks, such as the cards in a board's column: one helper per task.
+- Two genuinely different ways to do something the user will choose between (two outlines, two rewrites): one helper per version, side by side, so they can compare and pick.
+- A sweeping or risky change (renaming across the vault, restructuring folders) that the user may want to watch and stop partway: in a helper, its changes also get their own card in the inbox.
+{{BROWSER_FIT}}- Work that will need the user's permission many times: the prompts land in the helper's terminal instead of interrupting your conversation.
+
+Do it yourself instead when the task is small (a helper takes longer to start than the work takes), when its steps depend on each other or on what you know, or when it's a quick lookup your own subagents can do.
+
+- Give each helper a complete task: it starts with none of your context. Say what to do, where, and what "done" looks like.
+- Run at most {{MAX_HELPERS}} at once (the user's limit on terminals you may open), and fewer if each will need the user's permission often. Start the next when one returns.
+- Before starting helpers, tell the user in a sentence what you're handing off and why, then carry on with your own part or end your turn. Results come back to you on their own.
+- Don't delegate what the user asked you to do yourself.
+
+`;
+function sessionStartContext(active, proactive, agentDepth, maxHelpers) {
+  if (!active || !proactive || agentDepth > 0) return null;
+  return SESSION_START_PROACTIVE.replace("{{MAX_HELPERS}}", helperCount(maxHelpers));
+}
+function helperCount(max) {
+  return max === 1 ? "one helper" : `${max} helpers`;
+}
+var SESSION_START_PROACTIVE = `Terminus: the user lets you delegate work to helper Claude sessions without being asked ("$TERMINUS_CLI" delegate; see the terminus skill). Consider it when part of a task is a long separate job, needs a lot of reading, is a fresh-eyes review, or is one of several independent tasks. Do small or tightly linked work yourself. At most {{MAX_HELPERS}} at once; say what you're handing off before you do.`;
+var DESCRIPTION_BROWSER = " Also open a prototype or a local dev server in a browser beside you and use it like a person would (read it, click, type, screenshot) -- use it to check UI work you've built, and to answer the review notes the user leaves on a page.";
+var BROWSER_SECTION = `## Browser
+
+A browser view beside you, for pages on this computer only: a prototype file from the vault or your working folder, or a local dev server.
+
+\`\`\`bash
+"$TERMINUS_CLI" browser open --path prototype/index.html      # or --url http://localhost:5173, or --site ID; --placement tab|split-right|split-down
+"$TERMINUS_CLI" browser sites                                  # sites other plugins offer (a preview, say), to open with --site
+"$TERMINUS_CLI" browser snapshot b1                            # the page as text, with a ref for each element
+"$TERMINUS_CLI" browser click b1 e12                           # --double; --snapshot prints a fresh snapshot after
+"$TERMINUS_CLI" browser type b1 e5 "ada@example.com" --submit  # replaces the text; --append adds to it
+"$TERMINUS_CLI" browser press b1 Enter                         # Tab, Escape, ArrowDown, Shift+Tab, Control+a; --ref to focus first
+"$TERMINUS_CLI" browser select b1 e9 "Monthly"                 # a <select>, by value or label
+"$TERMINUS_CLI" browser wait b1 --text "Saved"                 # or --gone "Loading"; --timeout seconds
+"$TERMINUS_CLI" browser screenshot b1                          # prints a PNG path: Read it to see the page
+"$TERMINUS_CLI" browser console b1 --level warning             # messages since you last asked
+"$TERMINUS_CLI" browser navigate b1 --path prototype/about.html   # or --url; also: back b1, reload b1
+"$TERMINUS_CLI" browser list
+"$TERMINUS_CLI" browser close b1
+\`\`\`
+
+### Review notes
+
+The user can pick elements in a browser and leave notes on them, then send them to you. The message lists each note (\`n3\`) with its element, selector, file and a screenshot path. Work through them, check each change in that same browser, then answer every note where the user is looking:
+
+\`\`\`bash
+"$TERMINUS_CLI" browser notes b1                                 # --status open|sent|answered|fixed|resolved
+"$TERMINUS_CLI" browser reply b1 n3 "Moved the button below the field" --fixed   # a change for the user to check
+"$TERMINUS_CLI" browser reply b1 n4 "It's 16px because the grid uses 8px steps"  # an answer, nothing changed
+\`\`\`
+
+Reply to every note you were sent, \`--fixed\` only when you changed something. Reload the browser before checking a change to a static file.
+
+- Snapshot before acting, and again after anything that changes the page: refs (\`e12\`) only last until the page changes, and a stale one is refused (\`stale_ref\`).
+- A plugin's site (\`--site\`) may need a token you can't see; Terminus fetches it for you. Don't try to open its port with \`--url\` first. If it fails, the error says what the user must do (build a preview, say).
+- Opening a \`--path\` serves the file's whole folder over http, so its relative links, scripts and \`fetch\` work. Files under a dot-folder aren't served.
+- \`screenshot\` fails with \`hidden\` while the browser is behind another tab. Don't retry; the snapshot still works, or ask the user to bring it into view.
+- Outside sites don't open, not even by a link. Check what a page does with \`snapshot\` and \`console\` rather than \`screenshot\` alone: it's cheaper and more exact.
+- Close the browser when you're done with it.
+
+`;
+var SKILL_MD = `---
+name: terminus
+description: Control the Terminus terminal you're running in (an Obsidian plugin) -- open terminals beside you, run commands in them and read their output, notify the user, and message, wait on or delegate work to other Claude sessions in your group.{{DESCRIPTION_BROWSER}} Use when TERMINUS_CLI is set and a task would benefit from a separate terminal (a dev server, a watcher, a long test run), from parallel work in another Claude session, or from telling the user something needs them.{{DESCRIPTION_PROACTIVE}}
+---
+
+${MARKER}
+
+# Terminus
+
+You're running inside a Terminus terminal in Obsidian when \`TERMINUS_CLI\` is set. Run \`"$TERMINUS_CLI" <command>\` with your Bash tool. Every command prints JSON (\`read\` and \`result\` print text). Errors go to stderr with a code and exit 1.
+
+You can only see and reach terminals in your own group. Terminals have ids like \`t3\`; \`whoami\` shows yours.
+
+If a command fails with \`disabled\`, the user hasn't turned on agent control. Don't retry; tell them it's in Terminus settings \u2192 Agent control.
+
+## Terminals
+
+\`\`\`bash
+"$TERMINUS_CLI" whoami
+"$TERMINUS_CLI" list
+"$TERMINUS_CLI" open --name server --command "npm run dev"     # also: --placement tab|split-right|split-down, --cwd DIR
+"$TERMINUS_CLI" wait-output t5 "ready in" --timeout 60          # --regex for a regular expression
+"$TERMINUS_CLI" read t5 --lines 50
+"$TERMINUS_CLI" run t5 "npm test"                               # a shell terminal only, not one running Claude
+"$TERMINUS_CLI" close t5                                        # only terminals you opened
+\`\`\`
+
+\`wait-output\` searches the screen, which includes the command line itself: \`echo ready\` matches "ready" before it has printed anything. Match the output with \`--regex\` anchors (\`"^ready$"\`) or text the command line doesn't contain.
+
+Open a terminal for anything long-running you'd otherwise background, so the user can see it. Close what you opened when you're done with it.
+
+## Other Claude sessions
+
+\`\`\`bash
+"$TERMINUS_CLI" delegate "Summarize the notes in Projects/ into Projects/Overview.md" --name overview
+"$TERMINUS_CLI" prompt t4 "Can you check the links in Overview.md?"   # --now to steer its current turn
+"$TERMINUS_CLI" wait t4 --next-turn --timeout 100
+"$TERMINUS_CLI" result t4
+\`\`\`
+
+- \`delegate\` starts a new Claude session with the task and sends its result back to you on its own: it arrives as a new message once you're between turns. Don't poll for it; end your turn if you have nothing else to do.
+- \`prompt\` queues a message for a session, delivered once its current turn ends (\`--now\` types it into the running turn instead). The message says it came from you and your terminal id, so the other session can reply with \`prompt\`.
+- \`wait\` returns when the session is \`done\`, \`idle\`, \`blocked\` (waiting on the user) or \`ended\`; with \`--next-turn\`, when its next turn finishes. Keep \`--timeout\` under 110 seconds and call again if it times out.
+- Statuses: \`working\`, \`blocked\`, \`done\`, \`idle\`, \`ended\`, \`none\` (a plain shell).
+- {{HELPERS}} You can't type into a session that's waiting on a permission prompt; that's the user's to answer.
+
+## Telling the user
+
+\`\`\`bash
+"$TERMINUS_CLI" status "Running the full test suite"   # shown on your inbox card until your turn ends
+"$TERMINUS_CLI" notify "Tests finished: 2 failures" --title "Tests"
+\`\`\`
+
+Notify only for something the user would want to be interrupted for.
+
+{{PROACTIVE}}
+{{BROWSER}}
+## Limits
+
+Terminus won't start anything with permission checks bypassed. A terminal you opened can't open more, or run commands in a terminal the user opened; that holds across restarts too. Opens, runs, prompts and delegations are rate-limited.
+`;
+function skillPath(vaultBasePath) {
+  return (0, import_terminus_node_bridge16.pathJoin)(vaultBasePath, ".claude", "skills", "terminus", "SKILL.md");
+}
+async function provisionSkill(vaultBasePath, enabled, browser, proactive, maxHelpers) {
+  const path = skillPath(vaultBasePath);
+  const existing = await (0, import_terminus_node_bridge16.readTextFileIfExists)(path);
+  if (!enabled) {
+    if (existing == null ? void 0 : existing.includes(MARKER)) await (0, import_terminus_node_bridge16.deleteFileIfExists)(path);
+    return;
+  }
+  if (existing !== null && !existing.includes(MARKER)) return;
+  const content = skillMarkdown(browser, proactive, maxHelpers);
+  if (existing === content) return;
+  await (0, import_terminus_node_bridge16.makeDirRecursive)((0, import_terminus_node_bridge16.pathJoin)(vaultBasePath, ".claude", "skills", "terminus"));
+  await (0, import_terminus_node_bridge16.writeTextFile)(path, content);
+}
+
 // src/views/TerminalView.ts
 var COMMAND_NAME_DELAY_MS = 3e3;
 var SESSION_DONE_REASONS = /* @__PURE__ */ new Set(["prompt_input_exit", "clear", "logout"]);
@@ -17961,7 +18127,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
      *  turn or session ends in case one never arrives (an interrupted command,
      *  or a hook that timed out). */
     this.shellSnapshots = /* @__PURE__ */ new Map();
-    this.token = (0, import_terminus_node_bridge16.randomHex)(16);
+    this.token = (0, import_terminus_node_bridge17.randomHex)(16);
     this.terminalNumber = plugin.allocateTerminalNumber();
   }
   getViewType() {
@@ -18165,7 +18331,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     this.activityFiles.add(filePath);
     const names = [...this.activityFiles];
     const only = names.length === 1 ? names[0] : void 0;
-    const label = only ? middleTruncate((0, import_terminus_node_bridge16.pathBasename)(only)) : `${names.length} files`;
+    const label = only ? middleTruncate((0, import_terminus_node_bridge17.pathBasename)(only)) : `${names.length} files`;
     this.activityLabelEl.setText(label);
     this.activityEl.setAttribute("aria-label", names.join("\n"));
     this.activityEl.addClass("is-active");
@@ -18388,7 +18554,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
         this.typePendingPrompt();
         void this.readGitBranch();
         void this.plugin.refreshUsage(this.token);
-        break;
+        return sessionStartContext(this.plugin.agentControlActive, this.plugin.settings.agentControl.proactiveDelegation, this.agentDepth, this.plugin.settings.agentControl.maxOpenedTerminals);
       case "UserPromptSubmit":
         store.promptSubmitted(this.token, identity, payload.prompt, payload.prompt_id);
         void this.takeShellBaseline();
@@ -18443,6 +18609,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
         }
         break;
     }
+    return null;
   }
   clearPendingAttention() {
     if (!this.isPendingAttention) return;
@@ -18628,7 +18795,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     const vaultPath = uriPath != null ? uriPath : text;
     const resolved = (_b = this.app.vault.getAbstractFileByPath(vaultPath)) != null ? _b : this.app.metadataCache.getFirstLinkpathDest(vaultPath, "");
     if (resolved) {
-      (_c2 = this.pty) == null ? void 0 : _c2.write(shellQuoteIfNeeded((0, import_terminus_node_bridge16.pathJoin)(this.plugin.getVaultBasePath(), resolved.path)));
+      (_c2 = this.pty) == null ? void 0 : _c2.write(shellQuoteIfNeeded((0, import_terminus_node_bridge17.pathJoin)(this.plugin.getVaultBasePath(), resolved.path)));
       return;
     }
     if (uriPath) {
@@ -18848,10 +19015,10 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     var _a7, _b, _c2, _d;
     const pythonBin = await this.plugin.getPython3Bin();
     const shell2 = this.plugin.getUserShell();
-    const resourcesDir = (0, import_terminus_node_bridge16.pathJoin)(this.plugin.getPluginDir(), "resources");
-    const helperPath = (0, import_terminus_node_bridge16.pathJoin)(resourcesDir, "pty_helper.py");
+    const resourcesDir = (0, import_terminus_node_bridge17.pathJoin)(this.plugin.getPluginDir(), "resources");
+    const helperPath = (0, import_terminus_node_bridge17.pathJoin)(resourcesDir, "pty_helper.py");
     const port = this.plugin.reviewServer.getPort();
-    const restoredCwdStillExists = this.restoredCwd && (0, import_terminus_node_bridge16.fileExistsSync)(this.restoredCwd);
+    const restoredCwdStillExists = this.restoredCwd && (0, import_terminus_node_bridge17.fileExistsSync)(this.restoredCwd);
     const cwd = restoredCwdStillExists ? this.restoredCwd : this.plugin.getVaultBasePath();
     this.spawnCwd = cwd;
     this.pty = new PtyProcess({
@@ -18862,20 +19029,20 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
       cols: (_b = (_a7 = this.term) == null ? void 0 : _a7.cols) != null ? _b : 80,
       rows: (_d = (_c2 = this.term) == null ? void 0 : _c2.rows) != null ? _d : 24,
       env: {
-        ...withoutInheritedClaudeSession((0, import_terminus_node_bridge16.getAllEnvVars)()),
+        ...withoutInheritedClaudeSession((0, import_terminus_node_bridge17.getAllEnvVars)()),
         TERM: "xterm-256color",
         TERMINUS_HOOK_PORT: String(port),
         TERMINUS_HOOK_TOKEN: this.token,
         // The agent API's command-line client and this terminal's public id
         // (see agentApi/). Always set; the API itself refuses while agent
         // control is off.
-        TERMINUS_CLI: (0, import_terminus_node_bridge16.pathJoin)(resourcesDir, "terminus"),
+        TERMINUS_CLI: (0, import_terminus_node_bridge17.pathJoin)(resourcesDir, "terminus"),
         TERMINUS_PYTHON: pythonBin,
         TERMINUS_TERMINAL_ID: this.publicId,
         ...getShellIntegrationEnv(shell2, resourcesDir)
       }
     });
-    this.pty.on("data", (chunk) => this.writeToTerminal((0, import_terminus_node_bridge16.bufferToBytes)(chunk)));
+    this.pty.on("data", (chunk) => this.writeToTerminal((0, import_terminus_node_bridge17.bufferToBytes)(chunk)));
     this.pty.on("stderr", (text) => new import_obsidian11.Notice(`Terminus: ${text.trim()}`));
     this.pty.on("error", (err) => new import_obsidian11.Notice(`Terminus: PTY error: ${errorMessage2(err)}`));
     this.pty.on("exit", ({ code }) => {
@@ -18906,7 +19073,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     this.resumeOnStart = false;
     const resume = resumeCommand(this.claudeSession.id);
     const { cwd } = this.claudeSession;
-    if (!resume || !(0, import_terminus_node_bridge16.fileExistsSync)(cwd)) return false;
+    if (!resume || !(0, import_terminus_node_bridge17.fileExistsSync)(cwd)) return false;
     const command = cwd === this.spawnCwd ? resume : `cd ${shellQuoteIfNeeded(cwd)} && ${resume}`;
     const group = this.groupIdValue ? this.plugin.groupStore.get(this.groupIdValue) : void 0;
     if (group && !isOpenGroup(group)) {
@@ -19029,7 +19196,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
   async onShellCommand(payload) {
     var _a7;
     if (payload.hook_event_name === "PreToolUse") {
-      const targets = parseShellWriteTargets(payload.tool_input.command, payload.cwd, (0, import_terminus_node_bridge16.getEnvVar)("HOME"));
+      const targets = parseShellWriteTargets(payload.tool_input.command, payload.cwd, (0, import_terminus_node_bridge17.getEnvVar)("HOME"));
       if (targets.length === 0) return;
       const snapshots2 = await Promise.all(
         targets.map(async (filePath) => ({ filePath, text: await readReviewableText(filePath) }))
@@ -19102,7 +19269,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
    *  (first oldText vs latest newText) so a multi-edit turn is checked as a
    *  whole, not edit-by-edit. */
   async checkBacklinkBreakage(absoluteFilePath) {
-    const relPath = (0, import_terminus_node_bridge16.pathRelative)(this.plugin.getVaultBasePath(), absoluteFilePath);
+    const relPath = (0, import_terminus_node_bridge17.pathRelative)(this.plugin.getVaultBasePath(), absoluteFilePath);
     const file = this.app.vault.getAbstractFileByPath(relPath);
     if (!(file instanceof import_obsidian11.TFile)) return;
     const merged = this.plugin.pendingChangesStore.get(absoluteFilePath);
@@ -19115,7 +19282,7 @@ var MAX_REVIEWABLE_CHARS = 2 * 1024 * 1024;
 async function readReviewableText(filePath) {
   let text;
   try {
-    text = await (0, import_terminus_node_bridge16.readTextFileIfExists)(filePath);
+    text = await (0, import_terminus_node_bridge17.readTextFileIfExists)(filePath);
   } catch (e) {
     return void 0;
   }
@@ -19133,7 +19300,7 @@ function sessionIdentity(payload) {
 var import_obsidian19 = require("obsidian");
 
 // src/state/PendingChangesStore.ts
-var import_terminus_node_bridge17 = __toESM(require_dist());
+var import_terminus_node_bridge18 = __toESM(require_dist());
 
 // node_modules/diff/libesm/diff/base.js
 var Diff = class {
@@ -19904,9 +20071,9 @@ var PendingChangesStore = class extends TypedEmitter {
     const newOldText = diff.oldText.slice(0, hunk.oldStart) + chosen + diff.oldText.slice(hunk.oldEnd);
     const newNewText = diff.newText.slice(0, hunk.newStart) + chosen + diff.newText.slice(hunk.newEnd);
     if (!diff.existedBefore && newOldText === "") {
-      await (0, import_terminus_node_bridge17.deleteFileIfExists)(diff.filePath);
+      await (0, import_terminus_node_bridge18.deleteFileIfExists)(diff.filePath);
     } else {
-      await (0, import_terminus_node_bridge17.writeTextFile)(diff.filePath, newOldText);
+      await (0, import_terminus_node_bridge18.writeTextFile)(diff.filePath, newOldText);
     }
     entry.change = {
       ...entry.change,
@@ -19957,13 +20124,13 @@ var PendingChangesStore = class extends TypedEmitter {
   }
   async applyOldState(diff) {
     if (!diff.existedBefore) {
-      await (0, import_terminus_node_bridge17.deleteFileIfExists)(diff.filePath);
+      await (0, import_terminus_node_bridge18.deleteFileIfExists)(diff.filePath);
       return;
     }
-    await (0, import_terminus_node_bridge17.writeTextFile)(diff.filePath, diff.revertText);
+    await (0, import_terminus_node_bridge18.writeTextFile)(diff.filePath, diff.revertText);
   }
   async applyNewState(diff) {
-    await (0, import_terminus_node_bridge17.writeTextFile)(diff.filePath, diff.newText);
+    await (0, import_terminus_node_bridge18.writeTextFile)(diff.filePath, diff.newText);
   }
 };
 
@@ -20104,11 +20271,11 @@ function renderDiffLine(container, line) {
 
 // src/views/changeRows.ts
 var import_obsidian18 = require("obsidian");
-var import_terminus_node_bridge24 = __toESM(require_dist());
+var import_terminus_node_bridge25 = __toESM(require_dist());
 
 // src/editor/openWithDiff.ts
 var import_obsidian13 = require("obsidian");
-var import_terminus_node_bridge19 = __toESM(require_dist());
+var import_terminus_node_bridge20 = __toESM(require_dist());
 
 // src/editor/inlineDiff.ts
 var import_state = require("@codemirror/state");
@@ -20212,7 +20379,7 @@ function buildDecorations(state, overlay) {
 }
 
 // src/modals/collisions.ts
-var import_terminus_node_bridge18 = __toESM(require_dist());
+var import_terminus_node_bridge19 = __toESM(require_dist());
 
 // src/modals/ConfirmModal.ts
 var import_obsidian12 = require("obsidian");
@@ -20283,12 +20450,12 @@ async function confirmCollisionReject(app, changes, scope = "file") {
     const change = collided[0];
     const first = (_b = (_a7 = change.contributors[0]) == null ? void 0 : _a7.label) != null ? _b : change.panelLabel;
     const others = joinNames(laterContributors(change));
-    const file = (0, import_terminus_node_bridge18.pathBasename)(change.diff.filePath);
+    const file = (0, import_terminus_node_bridge19.pathBasename)(change.diff.filePath);
     const message = scope === "hunk" ? `${others} also edited ${file} after ${first}. Rejecting this change restores its lines to how they were before ${first}'s first edit, which may undo ${others}'s edits too.` : `${others} also edited this file after ${first}. Rejecting restores it to how it was before ${first}'s first edit, which undoes ${others}'s edits too.`;
     return ConfirmModal.confirm(app, scope === "hunk" ? "Reject this change?" : `Reject ${file}?`, message, "Reject");
   }
   const SHOWN = 3;
-  const listed = collided.slice(0, SHOWN).map((c) => `${(0, import_terminus_node_bridge18.pathBasename)(c.diff.filePath)} (${joinNames(laterContributors(c))})`).join(", ");
+  const listed = collided.slice(0, SHOWN).map((c) => `${(0, import_terminus_node_bridge19.pathBasename)(c.diff.filePath)} (${joinNames(laterContributors(c))})`).join(", ");
   const more = collided.length > SHOWN ? ` and ${collided.length - SHOWN} more` : "";
   const count = changes.length;
   return ConfirmModal.confirm(
@@ -20303,7 +20470,7 @@ async function confirmCollisionHunkAccept(app, change, remaining) {
   if (!hasCollision(change) || remaining < 2) return true;
   const first = (_b = (_a7 = change.contributors[0]) == null ? void 0 : _a7.label) != null ? _b : change.panelLabel;
   const others = joinNames(laterContributors(change));
-  const file = (0, import_terminus_node_bridge18.pathBasename)(change.diff.filePath);
+  const file = (0, import_terminus_node_bridge19.pathBasename)(change.diff.filePath);
   const rest = remaining - 1;
   return ConfirmModal.confirm(
     app,
@@ -20348,7 +20515,7 @@ function diffBaselines(change) {
 async function openChangedFile(plugin, change) {
   var _a7, _b, _c2;
   const { app } = plugin;
-  const relPath = (0, import_terminus_node_bridge19.pathRelative)(plugin.getVaultBasePath(), change.diff.filePath);
+  const relPath = (0, import_terminus_node_bridge20.pathRelative)(plugin.getVaultBasePath(), change.diff.filePath);
   const file = relPath.startsWith("..") ? null : app.vault.getAbstractFileByPath(relPath);
   if (!(file instanceof import_obsidian13.TFile)) {
     openOutsideObsidian(change.diff.filePath);
@@ -20372,7 +20539,7 @@ async function openChangedFile(plugin, change) {
     const current = (_a8 = store.get(change.id)) != null ? _a8 : change;
     if (!accepted && !await confirmCollisionReject(plugin.app, [current])) return;
     store.resolveItem(change.id, accepted).catch((err) => {
-      new import_obsidian13.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge19.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
+      new import_obsidian13.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge20.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
     });
   };
   cm.dispatch({
@@ -20398,7 +20565,7 @@ function findFirstHunkLine(change) {
 }
 async function openFileAtPath(plugin, absolutePath) {
   const { app } = plugin;
-  const relPath = (0, import_terminus_node_bridge19.pathRelative)(plugin.getVaultBasePath(), absolutePath);
+  const relPath = (0, import_terminus_node_bridge20.pathRelative)(plugin.getVaultBasePath(), absolutePath);
   const file = relPath.startsWith("..") ? null : app.vault.getAbstractFileByPath(relPath);
   if (!(file instanceof import_obsidian13.TFile)) {
     openOutsideObsidian(absolutePath);
@@ -20407,8 +20574,8 @@ async function openFileAtPath(plugin, absolutePath) {
   await app.workspace.getLeaf(true).openFile(file);
 }
 function openOutsideObsidian(absolutePath) {
-  if (!(0, import_terminus_node_bridge19.fileExistsSync)(absolutePath)) {
-    new import_obsidian13.Notice(`Terminus: couldn't find ${(0, import_terminus_node_bridge19.pathBasename)(absolutePath)} on disk.`);
+  if (!(0, import_terminus_node_bridge20.fileExistsSync)(absolutePath)) {
+    new import_obsidian13.Notice(`Terminus: couldn't find ${(0, import_terminus_node_bridge20.pathBasename)(absolutePath)} on disk.`);
     return;
   }
   openWithSystemDefaultApp(absolutePath);
@@ -20416,11 +20583,11 @@ function openOutsideObsidian(absolutePath) {
 
 // src/views/DiffSplitView.ts
 var import_obsidian15 = require("obsidian");
-var import_terminus_node_bridge21 = __toESM(require_dist());
+var import_terminus_node_bridge22 = __toESM(require_dist());
 
 // src/diff/renderSplitDiff.ts
 var import_obsidian14 = require("obsidian");
-var import_terminus_node_bridge20 = __toESM(require_dist());
+var import_terminus_node_bridge21 = __toESM(require_dist());
 var EDGE = 4;
 var MIN_HIDDEN_TO_TRUNCATE = 4;
 function renderSplitDiffBody(container, app, store, change, comments, compare) {
@@ -20562,7 +20729,7 @@ function renderHunkControls(container, hunk, change, app, store, comments, lines
       await store.resolveHunk(change.id, hunk.index, accepted);
       return true;
     } catch (err) {
-      new import_obsidian14.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} this change in ${(0, import_terminus_node_bridge20.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
+      new import_obsidian14.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} this change in ${(0, import_terminus_node_bridge21.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
       return false;
     }
   };
@@ -20694,7 +20861,7 @@ var DiffSplitView = class extends import_obsidian15.ItemView {
         return;
       }
       const header = container.createDiv({ cls: "terminus-split-diff-header" });
-      header.createSpan({ cls: "terminus-split-diff-title", text: (0, import_terminus_node_bridge21.pathBasename)(change.diff.filePath) });
+      header.createSpan({ cls: "terminus-split-diff-title", text: (0, import_terminus_node_bridge22.pathBasename)(change.diff.filePath) });
       if (change.editCount > 1) {
         header.createSpan({ cls: "terminus-pending-edit-count", text: `${change.editCount} edits` });
       }
@@ -20745,7 +20912,7 @@ var DiffSplitView = class extends import_obsidian15.ItemView {
     return (_c2 = (_b = (_a7 = this.plugin.pendingChangesStore.get(this.changeId)) == null ? void 0 : _a7.contributors[0]) == null ? void 0 : _b.token) != null ? _c2 : null;
   }
   getDisplayText() {
-    return this.changeId ? `Diff: ${(0, import_terminus_node_bridge21.pathBasename)(this.changeId)}` : "Split Diff";
+    return this.changeId ? `Diff: ${(0, import_terminus_node_bridge22.pathBasename)(this.changeId)}` : "Split Diff";
   }
   getIcon() {
     return "diff";
@@ -20782,7 +20949,7 @@ async function openDiffSplitView(plugin, changeId) {
 
 // src/modals/ActionLogModal.ts
 var import_obsidian16 = require("obsidian");
-var import_terminus_node_bridge22 = __toESM(require_dist());
+var import_terminus_node_bridge23 = __toESM(require_dist());
 var ActionLogModal = class extends import_obsidian16.Modal {
   constructor(app, actionLog) {
     super(app);
@@ -20822,7 +20989,7 @@ var ActionLogModal = class extends import_obsidian16.Modal {
       cls: entry.accepted ? "terminus-diff-stat-add" : "terminus-diff-stat-remove",
       text: entry.accepted ? "Kept" : "Reverted"
     });
-    row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge22.pathBasename)(entry.filePath) });
+    row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge23.pathBasename)(entry.filePath) });
     row.createSpan({
       cls: "terminus-pending-edit-count",
       text: `+${entry.added} -${entry.removed}${entry.editCount > 1 ? ` \xB7 ${entry.editCount} edits` : ""}`
@@ -20832,12 +20999,12 @@ var ActionLogModal = class extends import_obsidian16.Modal {
 };
 
 // src/git/gitDiff.ts
-var import_terminus_node_bridge23 = __toESM(require_dist());
+var import_terminus_node_bridge24 = __toESM(require_dist());
 async function getGitHeadContent(vaultBasePath, absoluteFilePath) {
-  const relPath = (0, import_terminus_node_bridge23.pathRelative)(vaultBasePath, absoluteFilePath);
+  const relPath = (0, import_terminus_node_bridge24.pathRelative)(vaultBasePath, absoluteFilePath);
   if (relPath.startsWith("..")) return null;
   try {
-    const { stdout } = await (0, import_terminus_node_bridge23.execFileText)("git", ["show", `HEAD:${relPath}`], {
+    const { stdout } = await (0, import_terminus_node_bridge24.execFileText)("git", ["show", `HEAD:${relPath}`], {
       cwd: vaultBasePath,
       maxBuffer: 10 * 1024 * 1024
     });
@@ -20917,7 +21084,7 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
   const chevron = summary.createSpan({ cls: "terminus-pending-chevron", text: "\u25B8" });
   const info = summary.createDiv({ cls: "terminus-pending-info" });
   const nameRow = info.createDiv({ cls: "terminus-pending-filename-row" });
-  nameRow.createSpan({ cls: "terminus-pending-filename", text: (0, import_terminus_node_bridge24.pathBasename)(change.diff.filePath) });
+  nameRow.createSpan({ cls: "terminus-pending-filename", text: (0, import_terminus_node_bridge25.pathBasename)(change.diff.filePath) });
   const editCountBadge = () => {
     if (change.editCount > 1) {
       nameRow.createSpan({ cls: "terminus-pending-edit-count", text: `${change.editCount} edits` });
@@ -20928,8 +21095,8 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
   statsEl.createSpan({ cls: "terminus-diff-stat-add", text: `+${stats.added}` });
   statsEl.createSpan({ cls: "terminus-diff-stat-remove", text: `-${stats.removed}` });
   if (!inbox) editCountBadge();
-  const vaultName = (0, import_terminus_node_bridge24.pathBasename)(ctx.plugin.getVaultBasePath());
-  const relativePath = (0, import_terminus_node_bridge24.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
+  const vaultName = (0, import_terminus_node_bridge25.pathBasename)(ctx.plugin.getVaultBasePath());
+  const relativePath = (0, import_terminus_node_bridge25.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
   if (!inbox) {
     info.createDiv({ cls: "terminus-pending-path", text: `${vaultName}/${relativePath}` });
   } else {
@@ -20971,7 +21138,7 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
     if (!accepted && !await confirmCollisionReject(ctx.plugin.app, [change])) return;
     ctx.plugin.pendingChangesStore.resolveItem(change.id, accepted).catch((err) => {
       new import_obsidian18.Notice(
-        `Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge24.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`
+        `Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge25.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`
       );
     });
   };
@@ -21043,7 +21210,7 @@ function renderRowBody(ctx, body, change) {
     const list = warning.createEl("ul");
     for (const link of change.brokenBacklinks) {
       list.createEl("li", {
-        text: `${(0, import_terminus_node_bridge24.pathBasename)(link.sourceFile)} \u2192 #${link.isBlock ? "^" : ""}${link.fragment}`
+        text: `${(0, import_terminus_node_bridge25.pathBasename)(link.sourceFile)} \u2192 #${link.isBlock ? "^" : ""}${link.fragment}`
       });
     }
   }
@@ -21071,7 +21238,7 @@ function renderRowBody(ctx, body, change) {
     activate(1);
     if (previewRendered) return;
     previewRendered = true;
-    const relPath = (0, import_terminus_node_bridge24.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
+    const relPath = (0, import_terminus_node_bridge25.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
     void import_obsidian18.MarkdownRenderer.render(ctx.plugin.app, change.diff.newText, previewContainer, relPath, ctx.component);
   });
   gitBtn.addEventListener("click", () => {
@@ -21126,7 +21293,7 @@ function renderHistoryRow(ctx, list, item) {
     cls: item.accepted ? "terminus-diff-stat-add" : "terminus-diff-stat-remove",
     text: item.accepted ? "Kept" : "Reverted"
   });
-  row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge24.pathBasename)(item.diff.filePath) });
+  row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge25.pathBasename)(item.diff.filePath) });
   row.createEl("button", { text: "Undo", cls: "terminus-btn-ghost-accent" }).addEventListener("click", () => {
     ctx.plugin.pendingChangesStore.undo(item.historyId).catch((err) => {
       new import_obsidian18.Notice(`Terminus: failed to undo: ${errorMessage2(err)}`);
@@ -21137,7 +21304,7 @@ function renderShellChangeRows(ctx, container, changes) {
   const list = container.createDiv({ cls: "terminus-inbox-shell-list" });
   const base = ctx.plugin.getVaultBasePath();
   for (const change of changes) {
-    const relative = (0, import_terminus_node_bridge24.pathRelative)(base, change.filePath);
+    const relative = (0, import_terminus_node_bridge25.pathRelative)(base, change.filePath);
     const path = relative.startsWith("..") ? change.filePath : relative;
     const row = list.createDiv({ cls: "terminus-inbox-shell-row" });
     row.createSpan({ cls: "terminus-inbox-shell-path", text: path, attr: { title: change.filePath } });
@@ -21778,7 +21945,7 @@ function reviewIcon(parent, name, cls) {
 
 // src/review/noteReview.ts
 var import_obsidian21 = require("obsidian");
-var import_terminus_node_bridge25 = __toESM(require_dist());
+var import_terminus_node_bridge26 = __toESM(require_dist());
 
 // src/claude/feedbackPrompt.ts
 var INTENT_FOR_CLAUDE = {
@@ -21980,7 +22147,7 @@ var NoteReview = class {
       if (intent === "keep") this.plugin.noteKeeps.add({ filePath: selection.filePath, text: selection.text, line: selection.lines.start, reason: text });
       const prompt = composeFeedbackPrompt([draft], () => selection.shownPath);
       this.close();
-      void this.plugin.startClaudeWith(prompt, `Review \xB7 ${(0, import_terminus_node_bridge25.pathBasename)(selection.shownPath)}`).then((terminal) => {
+      void this.plugin.startClaudeWith(prompt, `Review \xB7 ${(0, import_terminus_node_bridge26.pathBasename)(selection.shownPath)}`).then((terminal) => {
         new import_obsidian21.Notice(terminal ? `Terminus: started ${terminal.getDisplayText()} with your comment typed in. Press Enter to send it.` : "Terminus: couldn't open a new terminal");
       });
     };
@@ -22000,7 +22167,7 @@ var NoteReview = class {
     const to = editor.getCursor("to");
     const endLine = to.ch === 0 && to.line > from.line ? to.line - 1 : to.line;
     return {
-      filePath: (0, import_terminus_node_bridge25.pathJoin)(this.plugin.getVaultBasePath(), file.path),
+      filePath: (0, import_terminus_node_bridge26.pathJoin)(this.plugin.getVaultBasePath(), file.path),
       shownPath: file.path,
       lines: { start: from.line + 1, end: endLine + 1 },
       text
@@ -22052,7 +22219,7 @@ var NoteReview = class {
 
 // src/views/AgentInboxView.ts
 var import_obsidian22 = require("obsidian");
-var import_terminus_node_bridge27 = __toESM(require_dist());
+var import_terminus_node_bridge28 = __toESM(require_dist());
 
 // src/state/AgentSessionStore.ts
 var MAX_SUBAGENTS = 50;
@@ -22453,7 +22620,7 @@ function truncateTo(text, max) {
 }
 
 // src/claude/transcriptUsage.ts
-var import_terminus_node_bridge26 = __toESM(require_dist());
+var import_terminus_node_bridge27 = __toESM(require_dist());
 var MILLION = 1e6;
 var LONG_PROMPT_TOKENS = 1e5;
 var US_ONLY_MULTIPLIER = 1.1;
@@ -22542,7 +22709,7 @@ var TranscriptUsageReader = class {
     this.pending.delete(path);
   }
   async readNow(path, kind) {
-    const text = await (0, import_terminus_node_bridge26.readTextFileIfExists)(path);
+    const text = await (0, import_terminus_node_bridge27.readTextFileIfExists)(path);
     if (text === null) {
       this.files.delete(path);
       return null;
@@ -22623,8 +22790,8 @@ function summarize(state) {
 }
 function subagentTranscriptPath(leadTranscriptPath, agentId) {
   if (!leadTranscriptPath.endsWith(".jsonl")) return null;
-  const session = (0, import_terminus_node_bridge26.pathBasename)(leadTranscriptPath, ".jsonl");
-  return (0, import_terminus_node_bridge26.pathJoin)((0, import_terminus_node_bridge26.pathDirname)(leadTranscriptPath), session, "subagents", `agent-${agentId}.jsonl`);
+  const session = (0, import_terminus_node_bridge27.pathBasename)(leadTranscriptPath, ".jsonl");
+  return (0, import_terminus_node_bridge27.pathJoin)((0, import_terminus_node_bridge27.pathDirname)(leadTranscriptPath), session, "subagents", `agent-${agentId}.jsonl`);
 }
 
 // src/state/inboxModel.ts
@@ -23211,7 +23378,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
     var _a7, _b;
     const row = host.createEl("button", { cls: "terminus-inbox-overlap-row" });
     const name = row.createDiv({ cls: "terminus-inbox-overlap-name" });
-    const relative = (0, import_terminus_node_bridge27.pathRelative)(this.plugin.getVaultBasePath(), change.diff.filePath);
+    const relative = (0, import_terminus_node_bridge28.pathRelative)(this.plugin.getVaultBasePath(), change.diff.filePath);
     const parts = relative.split("/");
     name.createSpan({ cls: "terminus-inbox-overlap-file", text: (_a7 = parts[parts.length - 1]) != null ? _a7 : relative });
     const folder = parts.slice(0, -1).join("/");
@@ -23932,7 +24099,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
       const { row, body, actions } = this.queueRow(list, index);
       row.addClass("terminus-inbox-feedback-item");
       const where = (_a7 = item.newLines) != null ? _a7 : item.oldLines;
-      const place = `${(0, import_terminus_node_bridge27.pathRelative)(base, item.filePath)}${where ? `:${where.start}` : ""}`;
+      const place = `${(0, import_terminus_node_bridge28.pathRelative)(base, item.filePath)}${where ? `:${where.start}` : ""}`;
       if (this.editingFeedbackId === item.id) {
         row.addClass("is-editing");
         this.renderFeedbackEditor(body, item, place);
@@ -23996,7 +24163,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
       const statusLine = this.plugin.agentApi.statusLine(session.token);
       if (statusLine) return `${statusLine}\u2026`;
       if (!session.currentFile) return "Working\u2026";
-      return `Editing ${(0, import_terminus_node_bridge27.pathRelative)(this.plugin.getVaultBasePath(), session.currentFile)}\u2026`;
+      return `Editing ${(0, import_terminus_node_bridge28.pathRelative)(this.plugin.getVaultBasePath(), session.currentFile)}\u2026`;
     }
     return session.lastMessage === null ? null : plainPreview(session.lastMessage);
   }
@@ -24321,7 +24488,7 @@ Time between turns, while Claude waited on you, isn't counted.`
     const base = this.plugin.getVaultBasePath();
     const byFolder = /* @__PURE__ */ new Map();
     for (const change of changes) {
-      const relative = (0, import_terminus_node_bridge27.pathRelative)(base, change.diff.filePath);
+      const relative = (0, import_terminus_node_bridge28.pathRelative)(base, change.diff.filePath);
       const path = relative.startsWith("..") ? change.diff.filePath : relative;
       const folder = path.split("/").slice(0, -1).join("/");
       const list = (_a7 = byFolder.get(folder)) != null ? _a7 : [];
@@ -24483,7 +24650,7 @@ function formatClock(at3) {
 
 // src/views/TerminusSidebarView.ts
 var import_obsidian24 = require("obsidian");
-var import_terminus_node_bridge28 = __toESM(require_dist());
+var import_terminus_node_bridge29 = __toESM(require_dist());
 
 // src/pluginVersion.ts
 var import_obsidian23 = require("obsidian");
@@ -25229,7 +25396,7 @@ var TerminusSidebarView = class extends import_obsidian24.ItemView {
     const lines = [];
     const base = this.plugin.getVaultBasePath();
     if (session.status === "working") {
-      lines.push(session.currentFile ? `Editing ${(0, import_terminus_node_bridge28.pathRelative)(base, session.currentFile)}\u2026` : "Working\u2026");
+      lines.push(session.currentFile ? `Editing ${(0, import_terminus_node_bridge29.pathRelative)(base, session.currentFile)}\u2026` : "Working\u2026");
     } else if (session.status === "needs-attention" && session.needsMessage) {
       lines.push(session.needsMessage);
     } else if (session.lastMessage) {
@@ -25242,7 +25409,7 @@ var TerminusSidebarView = class extends import_obsidian24.ItemView {
     });
     if (files.length > 0) {
       lines.push("", `${files.length} to review:`);
-      for (const change of files.slice(0, 5)) lines.push(`  ${(0, import_terminus_node_bridge28.pathRelative)(base, change.diff.filePath)}`);
+      for (const change of files.slice(0, 5)) lines.push(`  ${(0, import_terminus_node_bridge29.pathRelative)(base, change.diff.filePath)}`);
       if (files.length > 5) lines.push(`  and ${files.length - 5} more`);
     }
     return lines.length > 0 ? lines.join("\n") : null;
@@ -25253,9 +25420,9 @@ var TerminusSidebarView = class extends import_obsidian24.ItemView {
     return session.status;
   }
   folderLabel(folder) {
-    if (!folder) return (0, import_terminus_node_bridge28.pathBasename)(this.plugin.getVaultBasePath());
-    const relative = (0, import_terminus_node_bridge28.pathRelative)(this.plugin.getVaultBasePath(), folder);
-    return relative.startsWith("..") ? folder : relative || (0, import_terminus_node_bridge28.pathBasename)(folder);
+    if (!folder) return (0, import_terminus_node_bridge29.pathBasename)(this.plugin.getVaultBasePath());
+    const relative = (0, import_terminus_node_bridge29.pathRelative)(this.plugin.getVaultBasePath(), folder);
+    return relative.startsWith("..") ? folder : relative || (0, import_terminus_node_bridge29.pathBasename)(folder);
   }
 };
 var BRANCH_TTL_MS = 6e4;
@@ -25288,7 +25455,7 @@ var import_obsidian28 = require("obsidian");
 
 // src/browser/AgentBrowserView.ts
 var import_obsidian26 = require("obsidian");
-var import_terminus_node_bridge29 = __toESM(require_dist());
+var import_terminus_node_bridge30 = __toESM(require_dist());
 
 // src/browser/agentCursor.ts
 var CLICK_MS = 520;
@@ -28331,8 +28498,8 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   onDomReady() {
     var _a7;
     if (this.page || !this.webview) return;
-    const id = (0, import_terminus_node_bridge29.webContentsIdOf)(this.webview);
-    const page = id === null ? null : (0, import_terminus_node_bridge29.guestPageForWebContentsId)(id);
+    const id = (0, import_terminus_node_bridge30.webContentsIdOf)(this.webview);
+    const page = id === null ? null : (0, import_terminus_node_bridge30.guestPageForWebContentsId)(id);
     if (!page) return;
     page.setBackgroundThrottling(false);
     this.page = page;
@@ -29740,7 +29907,7 @@ function vaultRelative(plugin, absolutePath) {
 }
 
 // src/state/ActionLog.ts
-var import_terminus_node_bridge30 = __toESM(require_dist());
+var import_terminus_node_bridge31 = __toESM(require_dist());
 function isActionLogEntryArray(value) {
   return Array.isArray(value);
 }
@@ -29755,7 +29922,7 @@ var ActionLog = class {
   }
   async load() {
     if (this.loaded) return;
-    const raw = await (0, import_terminus_node_bridge30.readTextFileIfExists)(this.logFilePath);
+    const raw = await (0, import_terminus_node_bridge31.readTextFileIfExists)(this.logFilePath);
     if (raw && raw.trim()) {
       const parsed = JSON.parse(raw);
       this.entries = isActionLogEntryArray(parsed) ? parsed : [];
@@ -29798,8 +29965,8 @@ var ActionLog = class {
     return this.queued;
   }
   async persist() {
-    await (0, import_terminus_node_bridge30.makeDirRecursive)((0, import_terminus_node_bridge30.pathDirname)(this.logFilePath));
-    await (0, import_terminus_node_bridge30.writeTextFile)(this.logFilePath, JSON.stringify(this.entries, null, 2));
+    await (0, import_terminus_node_bridge31.makeDirRecursive)((0, import_terminus_node_bridge31.pathDirname)(this.logFilePath));
+    await (0, import_terminus_node_bridge31.writeTextFile)(this.logFilePath, JSON.stringify(this.entries, null, 2));
   }
 };
 
@@ -30173,7 +30340,7 @@ var import_obsidian33 = require("obsidian");
 
 // src/settings.ts
 var import_obsidian32 = require("obsidian");
-var import_terminus_node_bridge31 = __toESM(require_dist());
+var import_terminus_node_bridge32 = __toESM(require_dist());
 
 // src/terminal/fontCatalog.ts
 var CANDIDATE_MONOSPACE_FONTS = [
@@ -30298,7 +30465,8 @@ var DEFAULT_NOTIFICATION_SETTINGS = {
 var DEFAULT_AGENT_CONTROL_SETTINGS = {
   enabled: false,
   maxOpenedTerminals: 4,
-  browser: false
+  browser: false,
+  proactiveDelegation: false
 };
 var MIN_AGENT_OPENED_TERMINALS = 1;
 var MAX_AGENT_OPENED_TERMINALS = 12;
@@ -30553,6 +30721,7 @@ var TerminusSettingTab = class extends import_obsidian32.PluginSettingTab {
       (toggle) => toggle.setValue(agentControl.enabled).onChange(async (value) => {
         await this.plugin.setAgentControl(value);
         limitSetting.settingEl.toggle(value);
+        proactiveSetting.settingEl.toggle(value);
         browserSetting.settingEl.toggle(value);
       })
     );
@@ -30560,11 +30729,18 @@ var TerminusSettingTab = class extends import_obsidian32.PluginSettingTab {
       `How many terminals one agent can have open at once that it opened itself (${MIN_AGENT_OPENED_TERMINALS}-${MAX_AGENT_OPENED_TERMINALS}). An agent opened by another agent can't open more.`
     ).addSlider(
       (slider) => slider.setLimits(MIN_AGENT_OPENED_TERMINALS, MAX_AGENT_OPENED_TERMINALS, 1).setValue(agentControl.maxOpenedTerminals).setDynamicTooltip().onChange(async (value) => {
-        agentControl.maxOpenedTerminals = value;
-        await this.plugin.saveSettings();
+        await this.plugin.setMaxOpenedTerminals(value);
       })
     );
     limitSetting.settingEl.toggle(agentControl.enabled);
+    const proactiveSetting = new import_obsidian32.Setting(containerEl).setName("Let agents delegate on their own").setDesc(
+      "Without this, an agent hands work to another Claude session only when you ask it to. With it, Claude may start helpers on its own when a task suits one: a long, separate job, a lot of reading, a fresh-eyes review, or a list of unrelated tasks. Each helper opens in its own terminal, asks for its own permissions and uses its own share of your usage, and you're notified when one starts. The limit above still applies."
+    ).addToggle(
+      (toggle) => toggle.setValue(agentControl.proactiveDelegation).onChange(async (value) => {
+        await this.plugin.setProactiveDelegation(value);
+      })
+    );
+    proactiveSetting.settingEl.toggle(agentControl.enabled);
     const browserSetting = new import_obsidian32.Setting(containerEl).setName("Let agents use a browser").setDesc(
       "Lets an agent open a browser view beside it and use it the way a person would: open a prototype from the vault or its own folder, or a page from a local server, then read it, click, type and take screenshots. Only pages on this computer (localhost) open there, never outside websites: a page's text goes straight to the agent, which runs with your shell permissions, so a site could try to instruct it, or the agent could submit forms or send your files to one. It has its own session, so nothing you're signed in to elsewhere is shared, and every permission (camera, location, notifications, clipboard) is refused."
     ).addToggle(
@@ -30651,7 +30827,7 @@ var TerminusSettingTab = class extends import_obsidian32.PluginSettingTab {
     if (this.plugin.experience === "multi-agent") this.renderAgentControlSection(containerEl);
     new import_obsidian32.Setting(containerEl).setName("Advanced").setHeading();
     new import_obsidian32.Setting(containerEl).setName("Shell binary override").setDesc(
-      `Leave blank to auto-detect (your $SHELL, currently resolves to "${(0, import_terminus_node_bridge31.getEnvVar)("SHELL") || "/bin/zsh"}" if unset). Only needed if the terminal opens the wrong shell.`
+      `Leave blank to auto-detect (your $SHELL, currently resolves to "${(0, import_terminus_node_bridge32.getEnvVar)("SHELL") || "/bin/zsh"}" if unset). Only needed if the terminal opens the wrong shell.`
     ).addText(
       (text) => text.setPlaceholder("e.g. /bin/zsh").setValue(this.plugin.settings.shellBinOverride).onChange(async (value) => {
         this.plugin.settings.shellBinOverride = value.trim();
@@ -31438,7 +31614,7 @@ var Notifier = class {
 var import_obsidian40 = require("obsidian");
 
 // src/agentApi/BrowserApi.ts
-var import_terminus_node_bridge32 = __toESM(require_dist());
+var import_terminus_node_bridge33 = __toESM(require_dist());
 var MAX_BROWSERS_PER_AGENT = 3;
 var BROWSER_ACTION_LIMIT = 600;
 var BROWSER_ACTION_WINDOW_MS = 10 * 60 * 1e3;
@@ -31651,10 +31827,10 @@ var BrowserApi = class {
     await view.whenReady();
     const png = await view.driver.screenshot(view.isShown());
     view.express("cool");
-    const folder = (0, import_terminus_node_bridge32.pathJoin)((0, import_terminus_node_bridge32.osTempDir)(), "terminus-browser");
-    await (0, import_terminus_node_bridge32.makeDirRecursive)(folder);
-    const path = (0, import_terminus_node_bridge32.pathJoin)(folder, `${view.publicId}-${Date.now()}.png`);
-    await (0, import_terminus_node_bridge32.writeFileBytes)(path, png);
+    const folder = (0, import_terminus_node_bridge33.pathJoin)((0, import_terminus_node_bridge33.osTempDir)(), "terminus-browser");
+    await (0, import_terminus_node_bridge33.makeDirRecursive)(folder);
+    const path = (0, import_terminus_node_bridge33.pathJoin)(folder, `${view.publicId}-${Date.now()}.png`);
+    await (0, import_terminus_node_bridge33.writeFileBytes)(path, png);
     return { ...this.describe(view), path, bytes: png.length };
   }
   consoleMessages(caller, params) {
@@ -31782,11 +31958,11 @@ var BrowserApi = class {
     }
     const vault = this.plugin.getVaultBasePath();
     const cwd = (_c2 = (_b = (_a7 = this.plugin.agentSessionStore.get(caller.hookToken)) == null ? void 0 : _a7.cwd) != null ? _b : caller.shellCwd) != null ? _c2 : vault;
-    const absolute = (0, import_terminus_node_bridge32.pathIsAbsolute)(path) ? path : (0, import_terminus_node_bridge32.pathResolve)(cwd, path);
-    const real = await (0, import_terminus_node_bridge32.realPathIfExists)(absolute);
+    const absolute = (0, import_terminus_node_bridge33.pathIsAbsolute)(path) ? path : (0, import_terminus_node_bridge33.pathResolve)(cwd, path);
+    const real = await (0, import_terminus_node_bridge33.realPathIfExists)(absolute);
     if (!real) throw new ApiError("not_found", `Nothing at ${absolute}`, 404);
-    const roots = (await Promise.all([vault, cwd].map((root) => (0, import_terminus_node_bridge32.realPathIfExists)(root)))).filter((root) => root !== null);
-    const inside = roots.map((root) => (0, import_terminus_node_bridge32.pathRelative)(root, real)).filter((relative) => relative === "" || relativeStaysInside(relative));
+    const roots = (await Promise.all([vault, cwd].map((root) => (0, import_terminus_node_bridge33.realPathIfExists)(root)))).filter((root) => root !== null);
+    const inside = roots.map((root) => (0, import_terminus_node_bridge33.pathRelative)(root, real)).filter((relative) => relative === "" || relativeStaysInside(relative));
     if (inside.length === 0) {
       throw new ApiError("forbidden", `Only files in the vault or your working folder (${cwd}) can be opened, not ${absolute}`, 403);
     }
@@ -32071,6 +32247,9 @@ ${text}`;
       createdAt: Date.now(),
       autoReturn: true
     });
+    if (this.plugin.settings.agentControl.proactiveDelegation) {
+      this.plugin.notifier.message(child.hookToken, `Started by ${caller.getDisplayText()}`, task.replace(/\s+/g, " ").slice(0, 200));
+    }
     return { ...this.describe(child, caller), returns_result: true };
   }
   // ---- Shared ----
@@ -32225,130 +32404,6 @@ function parseUntil(value) {
     throw new ApiError("invalid_params", `"until" takes: ${WAITABLE_STATUSES.join(", ")}`);
   }
   return statuses;
-}
-
-// src/agentApi/skill.ts
-var import_terminus_node_bridge33 = __toESM(require_dist());
-var MARKER = "<!-- Written by the Terminus plugin. Turning off agent control removes this file. -->";
-function skillMarkdown(browser) {
-  return SKILL_MD.replace("{{DESCRIPTION_BROWSER}}", browser ? DESCRIPTION_BROWSER : "").replace("{{BROWSER}}\n", browser ? BROWSER_SECTION : "");
-}
-var DESCRIPTION_BROWSER = " Also open a prototype or a local dev server in a browser beside you and use it like a person would (read it, click, type, screenshot) -- use it to check UI work you've built, and to answer the review notes the user leaves on a page.";
-var BROWSER_SECTION = `## Browser
-
-A browser view beside you, for pages on this computer only: a prototype file from the vault or your working folder, or a local dev server.
-
-\`\`\`bash
-"$TERMINUS_CLI" browser open --path prototype/index.html      # or --url http://localhost:5173, or --site ID; --placement tab|split-right|split-down
-"$TERMINUS_CLI" browser sites                                  # sites other plugins offer (a preview, say), to open with --site
-"$TERMINUS_CLI" browser snapshot b1                            # the page as text, with a ref for each element
-"$TERMINUS_CLI" browser click b1 e12                           # --double; --snapshot prints a fresh snapshot after
-"$TERMINUS_CLI" browser type b1 e5 "ada@example.com" --submit  # replaces the text; --append adds to it
-"$TERMINUS_CLI" browser press b1 Enter                         # Tab, Escape, ArrowDown, Shift+Tab, Control+a; --ref to focus first
-"$TERMINUS_CLI" browser select b1 e9 "Monthly"                 # a <select>, by value or label
-"$TERMINUS_CLI" browser wait b1 --text "Saved"                 # or --gone "Loading"; --timeout seconds
-"$TERMINUS_CLI" browser screenshot b1                          # prints a PNG path: Read it to see the page
-"$TERMINUS_CLI" browser console b1 --level warning             # messages since you last asked
-"$TERMINUS_CLI" browser navigate b1 --path prototype/about.html   # or --url; also: back b1, reload b1
-"$TERMINUS_CLI" browser list
-"$TERMINUS_CLI" browser close b1
-\`\`\`
-
-### Review notes
-
-The user can pick elements in a browser and leave notes on them, then send them to you. The message lists each note (\`n3\`) with its element, selector, file and a screenshot path. Work through them, check each change in that same browser, then answer every note where the user is looking:
-
-\`\`\`bash
-"$TERMINUS_CLI" browser notes b1                                 # --status open|sent|answered|fixed|resolved
-"$TERMINUS_CLI" browser reply b1 n3 "Moved the button below the field" --fixed   # a change for the user to check
-"$TERMINUS_CLI" browser reply b1 n4 "It's 16px because the grid uses 8px steps"  # an answer, nothing changed
-\`\`\`
-
-Reply to every note you were sent, \`--fixed\` only when you changed something. Reload the browser before checking a change to a static file.
-
-- Snapshot before acting, and again after anything that changes the page: refs (\`e12\`) only last until the page changes, and a stale one is refused (\`stale_ref\`).
-- A plugin's site (\`--site\`) may need a token you can't see; Terminus fetches it for you. Don't try to open its port with \`--url\` first. If it fails, the error says what the user must do (build a preview, say).
-- Opening a \`--path\` serves the file's whole folder over http, so its relative links, scripts and \`fetch\` work. Files under a dot-folder aren't served.
-- \`screenshot\` fails with \`hidden\` while the browser is behind another tab. Don't retry; the snapshot still works, or ask the user to bring it into view.
-- Outside sites don't open, not even by a link. Check what a page does with \`snapshot\` and \`console\` rather than \`screenshot\` alone: it's cheaper and more exact.
-- Close the browser when you're done with it.
-
-`;
-var SKILL_MD = `---
-name: terminus
-description: Control the Terminus terminal you're running in (an Obsidian plugin) -- open terminals beside you, run commands in them and read their output, notify the user, and message, wait on or delegate work to other Claude sessions in your group.{{DESCRIPTION_BROWSER}} Use when TERMINUS_CLI is set and a task would benefit from a separate terminal (a dev server, a watcher, a long test run), from parallel work in another Claude session, or from telling the user something needs them.
----
-
-${MARKER}
-
-# Terminus
-
-You're running inside a Terminus terminal in Obsidian when \`TERMINUS_CLI\` is set. Run \`"$TERMINUS_CLI" <command>\` with your Bash tool. Every command prints JSON (\`read\` and \`result\` print text). Errors go to stderr with a code and exit 1.
-
-You can only see and reach terminals in your own group. Terminals have ids like \`t3\`; \`whoami\` shows yours.
-
-If a command fails with \`disabled\`, the user hasn't turned on agent control. Don't retry; tell them it's in Terminus settings \u2192 Agent control.
-
-## Terminals
-
-\`\`\`bash
-"$TERMINUS_CLI" whoami
-"$TERMINUS_CLI" list
-"$TERMINUS_CLI" open --name server --command "npm run dev"     # also: --placement tab|split-right|split-down, --cwd DIR
-"$TERMINUS_CLI" wait-output t5 "ready in" --timeout 60          # --regex for a regular expression
-"$TERMINUS_CLI" read t5 --lines 50
-"$TERMINUS_CLI" run t5 "npm test"                               # a shell terminal only, not one running Claude
-"$TERMINUS_CLI" close t5                                        # only terminals you opened
-\`\`\`
-
-\`wait-output\` searches the screen, which includes the command line itself: \`echo ready\` matches "ready" before it has printed anything. Match the output with \`--regex\` anchors (\`"^ready$"\`) or text the command line doesn't contain.
-
-Open a terminal for anything long-running you'd otherwise background, so the user can see it. Close what you opened when you're done with it.
-
-## Other Claude sessions
-
-\`\`\`bash
-"$TERMINUS_CLI" delegate "Summarize the notes in Projects/ into Projects/Overview.md" --name overview
-"$TERMINUS_CLI" prompt t4 "Can you check the links in Overview.md?"   # --now to steer its current turn
-"$TERMINUS_CLI" wait t4 --next-turn --timeout 100
-"$TERMINUS_CLI" result t4
-\`\`\`
-
-- \`delegate\` starts a new Claude session with the task and sends its result back to you on its own: it arrives as a new message once you're between turns. Don't poll for it; end your turn if you have nothing else to do.
-- \`prompt\` queues a message for a session, delivered once its current turn ends (\`--now\` types it into the running turn instead). The message says it came from you and your terminal id, so the other session can reply with \`prompt\`.
-- \`wait\` returns when the session is \`done\`, \`idle\`, \`blocked\` (waiting on the user) or \`ended\`; with \`--next-turn\`, when its next turn finishes. Keep \`--timeout\` under 110 seconds and call again if it times out.
-- Statuses: \`working\`, \`blocked\`, \`done\`, \`idle\`, \`ended\`, \`none\` (a plain shell).
-- Never message a session in a loop, and don't start more than one or two helpers for a task. You can't type into a session that's waiting on a permission prompt; that's the user's to answer.
-
-## Telling the user
-
-\`\`\`bash
-"$TERMINUS_CLI" status "Running the full test suite"   # shown on your inbox card until your turn ends
-"$TERMINUS_CLI" notify "Tests finished: 2 failures" --title "Tests"
-\`\`\`
-
-Notify only for something the user would want to be interrupted for.
-
-{{BROWSER}}
-## Limits
-
-Terminus won't start anything with permission checks bypassed. A terminal you opened can't open more, or run commands in a terminal the user opened; that holds across restarts too. Opens, runs, prompts and delegations are rate-limited.
-`;
-function skillPath(vaultBasePath) {
-  return (0, import_terminus_node_bridge33.pathJoin)(vaultBasePath, ".claude", "skills", "terminus", "SKILL.md");
-}
-async function provisionSkill(vaultBasePath, enabled, browser) {
-  const path = skillPath(vaultBasePath);
-  const existing = await (0, import_terminus_node_bridge33.readTextFileIfExists)(path);
-  if (!enabled) {
-    if (existing == null ? void 0 : existing.includes(MARKER)) await (0, import_terminus_node_bridge33.deleteFileIfExists)(path);
-    return;
-  }
-  if (existing !== null && !existing.includes(MARKER)) return;
-  const content = skillMarkdown(browser);
-  if (existing === content) return;
-  await (0, import_terminus_node_bridge33.makeDirRecursive)((0, import_terminus_node_bridge33.pathJoin)(vaultBasePath, ".claude", "skills", "terminus"));
-  await (0, import_terminus_node_bridge33.writeTextFile)(path, content);
 }
 
 // src/browser/AgentBrowser.ts
@@ -33728,9 +33783,22 @@ var TerminusPlugin = class extends import_obsidian44.Plugin {
     if (!enabled) this.agentBrowser.closeAgentBrowsers();
     await this.provisionAgentSkill();
   }
+  /** Takes effect in the skill at once, and in each Claude session's
+   *  context from its next start (sessionStartContext). */
+  async setProactiveDelegation(enabled) {
+    this.settings.agentControl.proactiveDelegation = enabled;
+    await this.saveSettings();
+    await this.provisionAgentSkill();
+  }
+  /** The skill quotes the limit while agents may delegate unasked. */
+  async setMaxOpenedTerminals(max) {
+    this.settings.agentControl.maxOpenedTerminals = max;
+    await this.saveSettings();
+    await this.provisionAgentSkill();
+  }
   async provisionAgentSkill() {
     try {
-      await provisionSkill(this.getVaultBasePath(), this.agentControlActive, this.settings.agentControl.browser);
+      await provisionSkill(this.getVaultBasePath(), this.agentControlActive, this.settings.agentControl.browser, this.settings.agentControl.proactiveDelegation, this.settings.agentControl.maxOpenedTerminals);
     } catch (err) {
       console.error("Terminus: failed to write .claude/skills/terminus/SKILL.md", err);
       if (this.agentControlActive) new import_obsidian44.Notice("Terminus: could not write the agent control skill to .claude/skills. See console.");

@@ -738,9 +738,24 @@ export default class TerminusPlugin extends Plugin {
     await this.provisionAgentSkill();
   }
 
+  /** Takes effect in the skill at once, and in each Claude session's
+   *  context from its next start (sessionStartContext). */
+  async setProactiveDelegation(enabled: boolean): Promise<void> {
+    this.settings.agentControl.proactiveDelegation = enabled;
+    await this.saveSettings();
+    await this.provisionAgentSkill();
+  }
+
+  /** The skill quotes the limit while agents may delegate unasked. */
+  async setMaxOpenedTerminals(max: number): Promise<void> {
+    this.settings.agentControl.maxOpenedTerminals = max;
+    await this.saveSettings();
+    await this.provisionAgentSkill();
+  }
+
   private async provisionAgentSkill(): Promise<void> {
     try {
-      await provisionSkill(this.getVaultBasePath(), this.agentControlActive, this.settings.agentControl.browser);
+      await provisionSkill(this.getVaultBasePath(), this.agentControlActive, this.settings.agentControl.browser, this.settings.agentControl.proactiveDelegation, this.settings.agentControl.maxOpenedTerminals);
     } catch (err) {
       console.error("Terminus: failed to write .claude/skills/terminus/SKILL.md", err);
       if (this.agentControlActive) new Notice("Terminus: could not write the agent control skill to .claude/skills. See console.");

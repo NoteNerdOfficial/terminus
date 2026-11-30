@@ -325,6 +325,12 @@ export class AgentApi {
       createdAt: Date.now(),
       autoReturn: true,
     });
+    // While agents may delegate unasked, a helper can appear without the
+    // user having asked for one: say so, from the helper's own terminal so
+    // clicking the notification shows it.
+    if (this.plugin.settings.agentControl.proactiveDelegation) {
+      this.plugin.notifier.message(child.hookToken, `Started by ${caller.getDisplayText()}`, task.replace(/\s+/g, " ").slice(0, 200));
+    }
     return { ...this.describe(child, caller), returns_result: true };
   }
 

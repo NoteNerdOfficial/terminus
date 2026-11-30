@@ -17,10 +17,12 @@
 # the shell inside a Terminus PTY panel, so it inherits TERMINUS_HOOK_PORT
 # and TERMINUS_HOOK_TOKEN from it, and does nothing at all outside one.
 #
-# Always exits 0, and never writes anything to stdout: SessionStart's and
-# UserPromptSubmit's stdout is added to Claude's context, and a status
-# update has no business putting anything there. An unreachable review
-# server just means this one event goes unrecorded.
+# Always exits 0. Prints only what the plugin answers, which is empty for
+# every event but SessionStart: SessionStart's and UserPromptSubmit's stdout
+# is added to Claude's context, and a status update has no business putting
+# anything there. At SessionStart the plugin may answer a short note for
+# that context (while agents may delegate on their own). An unreachable
+# review server just means this one event goes unrecorded.
 set -u
 
 INPUT="$(cat)"
@@ -29,11 +31,16 @@ if [ -z "${TERMINUS_HOOK_TOKEN:-}" ] || [ -z "${TERMINUS_HOOK_PORT:-}" ]; then
   exit 0
 fi
 
-curl -s -m 5 -o /dev/null \
+# -f: an error page (403 for an expired token, say) prints nothing.
+CONTEXT="$(curl -s -f -m 5 \
   -X POST "http://127.0.0.1:${TERMINUS_HOOK_PORT}/session-event" \
   -H "Authorization: Bearer ${TERMINUS_HOOK_TOKEN}" \
   -H "Content-Type: application/json" \
   --data-binary "$INPUT" \
-  2>/dev/null
+  2>/dev/null)"
+
+if [ -n "$CONTEXT" ]; then
+  printf '%s\n' "$CONTEXT"
+fi
 
 exit 0

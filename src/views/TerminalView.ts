@@ -54,6 +54,7 @@ import { addDelegateItem, addForkItem, addMoveItems } from "../groups/groupMenus
 import { isSessionId, resumeCommand } from "../groups/forkSession";
 import { isOpenGroup } from "../state/GroupStore";
 import { savedDepth } from "../agentApi/policy";
+import { sessionStartContext } from "../agentApi/skill";
 import { titleFromBranch, titleFromClaude, titleFromCommand, titleFromPrompt } from "../groups/groupNaming";
 import { errorMessage } from "../util/errors";
 import type TerminusPlugin from "../main";
@@ -838,7 +839,7 @@ export class TerminalView extends ItemView {
    *  the rest arrive only while Multi-agent has those hooks installed.
    *  Subagent events are dropped once tracking is off, since a session
    *  started earlier keeps sending them. */
-  private onSessionEvent(payload: SessionEventHookPayload): void {
+  private onSessionEvent(payload: SessionEventHookPayload): string | null {
     const store = this.plugin.agentSessionStore;
     const identity = sessionIdentity(payload);
     switch (payload.hook_event_name) {
@@ -855,7 +856,7 @@ export class TerminalView extends ItemView {
         void this.readGitBranch();
         // A resumed session's transcript already has usage in it.
         void this.plugin.refreshUsage(this.token);
-        break;
+        return sessionStartContext(this.plugin.agentControlActive, this.plugin.settings.agentControl.proactiveDelegation, this.agentDepth, this.plugin.settings.agentControl.maxOpenedTerminals);
       case "UserPromptSubmit":
         store.promptSubmitted(this.token, identity, payload.prompt, payload.prompt_id);
         void this.takeShellBaseline();
@@ -918,6 +919,7 @@ export class TerminalView extends ItemView {
         }
         break;
     }
+    return null;
   }
 
   private clearPendingAttention(): void {

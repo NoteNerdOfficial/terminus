@@ -244,6 +244,18 @@ Off unless you turn it on. **Settings → Terminus → Agent control → Let age
 - **Delegating.** It can start a new Claude session on a task. When that session finishes, its result is queued back to the one that asked, which picks it up as soon as it's between turns. The task shows on the sender's card like one you sent yourself.
 - **Telling you.** It can put a short status line on its inbox card while it works ("Running the full test suite…") and send you a notification.
 
+**Delegating on its own.** By default Claude delegates only when you ask it to ("have another agent review this"). Turn on **Let agents delegate on their own**, also off by default, and Claude may start helpers itself when a task suits one:
+
+- a long job that doesn't depend on what it's doing now, or one that needs a lot of reading
+- a fresh-eyes review of something it made
+- a list of independent tasks, such as the cards in a board's column
+- two different versions for you to compare and pick from
+- a sweeping change you may want to watch and stop partway, whose changes then get their own card
+- work that needs your permission many times, so the prompts stay out of your main conversation
+- with **Let agents use a browser** on, checking UI work in the browser while it keeps building
+
+Small or tightly linked work it still does itself. It says what it's handing off before it does, each helper opens in its own terminal where you can watch it, and you get a notification when one starts. It runs no more helpers at once than **Terminals an agent may open** allows. Each helper is a full Claude session: it asks for its own permissions and uses its own share of your usage.
+
 The skill teaches Claude these commands; you don't need to type them, but you can, from any Terminus terminal:
 
 | Command | What it does |
@@ -401,7 +413,7 @@ All three hooks are added without disturbing anything already in that file, and 
 
 **Notifications.** The same hook events drive them: a session's status changing into "needs input" or "finished" starts a one-second timer, and the notification is shown only if that is still the status when it fires and the terminal isn't the one you're looking at. System notifications go through the browser `Notification` API, so your OS lists them as Obsidian's. The ding is generated with WebAudio, because a plugin release can't ship a sound file.
 
-**Agent control.** Every terminal's shell gets `TERMINUS_CLI` (a small Python client in `resources/terminus_cli.py`) and `TERMINUS_TERMINAL_ID` alongside the hook port and token it already had. The client POSTs to `/api` on the same loopback server, authenticated by the terminal's own token, so the plugin always knows which terminal is asking and can scope what it may do to that terminal's group. Waiting is a long-poll on the session store, which the hooks keep current, so a wait ends as soon as the `Stop` hook lands. A delegated session's full closing message is kept for its sender, since the inbox only keeps a preview, and is queued into the sender's input through the same queue the inbox's **Queue** button uses — so the sender gets it as a new message once it's between turns, instead of having to sit in a `wait`. The skill in `.claude/skills/terminus/SKILL.md` is written while agent control is on and removed when it's turned off; a copy you've replaced with your own is left alone.
+**Agent control.** Every terminal's shell gets `TERMINUS_CLI` (a small Python client in `resources/terminus_cli.py`) and `TERMINUS_TERMINAL_ID` alongside the hook port and token it already had. The client POSTs to `/api` on the same loopback server, authenticated by the terminal's own token, so the plugin always knows which terminal is asking and can scope what it may do to that terminal's group. Waiting is a long-poll on the session store, which the hooks keep current, so a wait ends as soon as the `Stop` hook lands. A delegated session's full closing message is kept for its sender, since the inbox only keeps a preview, and is queued into the sender's input through the same queue the inbox's **Queue** button uses — so the sender gets it as a new message once it's between turns, instead of having to sit in a `wait`. The skill in `.claude/skills/terminus/SKILL.md` is written while agent control is on and removed when it's turned off; a copy you've replaced with your own is left alone. With **Let agents delegate on their own** on, the skill gains a section on when to delegate unasked, and the `SessionStart` hook adds a one-paragraph reminder to each new session's context (not to helpers, which can't open helpers of their own): the session-event bridge prints the server's reply, which is empty for every other event.
 
 **Terminal.** There's no native-addon PTY dependency (no `node-pty`, no Electron-ABI rebuild headaches). A small bundled Python script (`resources/pty_helper.py`) allocates a real pseudo-terminal via Python's stdlib and proxies bytes between the PTY and its own stdio; the plugin talks to it with a plain `child_process.spawn`. The terminal UI is `xterm.js`.
 

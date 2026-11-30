@@ -44,8 +44,9 @@ export interface RegisteredPanel {
   /** SessionStart, SessionEnd, UserPromptSubmit and StopFailure, plus the lead's Agent
    *  tool call, SubagentStart and SubagentStop when subagents are tracked --
    *  all from the session-event bridge, installed only in the Multi-agent
-   *  experience. */
-  onSessionEvent(payload: SessionEventHookPayload): void;
+   *  experience. May return text for the hook to print, which Claude Code
+   *  adds to the session's context: only ever for SessionStart. */
+  onSessionEvent(payload: SessionEventHookPayload): string | null | void;
 }
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // generous cap for a Write tool's full file content
@@ -197,15 +198,19 @@ export class ReviewServer {
     // shape we don't expect) still delivers the signal itself.
     if (req.url === "/turn-end" || req.url === "/notification" || req.url === "/session-event") {
       const parsed = await readOptionalJson(req, STATUS_BODY_MAX_BYTES);
+      let context: string | null = null;
       if (req.url === "/turn-end") {
         panel.onTurnEnd(parsed as StopHookPayload | undefined);
       } else if (req.url === "/notification") {
         panel.onNeedsAttention(parsed as NotificationHookPayload | undefined);
       } else if (isSessionEvent(parsed)) {
-        panel.onSessionEvent(parsed);
+        const returned = panel.onSessionEvent(parsed);
+        // The bridge prints this body, and Claude Code adds SessionStart's
+        // output to the session's context. Nothing else may put text there.
+        if (parsed.hook_event_name === "SessionStart" && typeof returned === "string") context = returned;
       }
       res.writeHead(200, { "Content-Type": "text/plain" });
-      res.end("");
+      res.end(context ?? "");
       return;
     }
 

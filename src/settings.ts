@@ -126,6 +126,9 @@ export interface AgentControlSettings {
   maxOpenedTerminals: number;
   /** Lets agents open and drive the agent browser (agentApi/BrowserApi.ts). */
   browser: boolean;
+  /** Encourages agents to delegate suitable work without being asked
+   *  (agentApi/skill.ts). Off by default: helpers then open on their own. */
+  proactiveDelegation: boolean;
 }
 
 export interface TerminusSettings {
@@ -210,6 +213,7 @@ export const DEFAULT_AGENT_CONTROL_SETTINGS: AgentControlSettings = {
   enabled: false,
   maxOpenedTerminals: 4,
   browser: false,
+  proactiveDelegation: false,
 };
 
 export const MIN_AGENT_OPENED_TERMINALS = 1;
@@ -602,6 +606,7 @@ export class TerminusSettingTab extends PluginSettingTab {
         toggle.setValue(agentControl.enabled).onChange(async (value) => {
           await this.plugin.setAgentControl(value);
           limitSetting.settingEl.toggle(value);
+          proactiveSetting.settingEl.toggle(value);
           browserSetting.settingEl.toggle(value);
         })
       );
@@ -617,11 +622,22 @@ export class TerminusSettingTab extends PluginSettingTab {
           .setValue(agentControl.maxOpenedTerminals)
           .setDynamicTooltip()
           .onChange(async (value) => {
-            agentControl.maxOpenedTerminals = value;
-            await this.plugin.saveSettings();
+            await this.plugin.setMaxOpenedTerminals(value);
           })
       );
     limitSetting.settingEl.toggle(agentControl.enabled);
+
+    const proactiveSetting = new Setting(containerEl)
+      .setName("Let agents delegate on their own")
+      .setDesc(
+        "Without this, an agent hands work to another Claude session only when you ask it to. With it, Claude may start helpers on its own when a task suits one: a long, separate job, a lot of reading, a fresh-eyes review, or a list of unrelated tasks. Each helper opens in its own terminal, asks for its own permissions and uses its own share of your usage, and you're notified when one starts. The limit above still applies."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(agentControl.proactiveDelegation).onChange(async (value) => {
+          await this.plugin.setProactiveDelegation(value);
+        })
+      );
+    proactiveSetting.settingEl.toggle(agentControl.enabled);
 
     const browserSetting = new Setting(containerEl)
       .setName("Let agents use a browser")
