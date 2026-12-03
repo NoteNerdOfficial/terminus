@@ -27804,9 +27804,15 @@ var ReviewLayer = class {
     intent.createSpan({ text: INTENT_LABELS[note.intent] });
     (0, import_obsidian25.setTooltip)(intent, `${INTENT_LABELS[note.intent]}: ${INTENT_HINTS[note.intent]}`);
     head.createSpan({ cls: "terminus-review-status", text: statusLabel(note) });
-    const locate = head.createEl("button", { cls: "clickable-icon terminus-review-locate", attr: { type: "button", "aria-label": "Show on the page" } });
+    const tools = head.createSpan({ cls: "terminus-review-card-tools" });
+    const locate = tools.createEl("button", { cls: "clickable-icon terminus-review-locate", attr: { type: "button", "aria-label": "Show on the page" } });
     (0, import_obsidian25.setIcon)(locate, "locate");
     locate.addEventListener("click", () => void this.reveal(note));
+    if (note.status === "open") {
+      const del = tools.createEl("button", { cls: "clickable-icon terminus-review-delete", attr: { type: "button", "aria-label": "Delete comment" } });
+      (0, import_obsidian25.setIcon)(del, "trash-2");
+      del.addEventListener("click", () => this.deleteNote(note.id));
+    }
     const [first, ...rest] = note.thread;
     if ((first == null ? void 0 : first.by) === "user") card.createDiv({ cls: "terminus-review-comment", text: first.text });
     card.createDiv({ cls: "terminus-review-element", text: elementLabel(note.element) });
@@ -27855,7 +27861,6 @@ var ReviewLayer = class {
     switch (note.status) {
       case "open":
         if (note.thread.length === 1) button("Edit", () => this.startEditing(note.id, "edit"));
-        button("Delete", () => this.browser.review.remove(note.id));
         break;
       case "sent":
         actions.createSpan({ cls: "terminus-review-waiting", text: `Waiting on ${this.browser.terminalName(note.sentTo)}` });
@@ -27883,8 +27888,18 @@ var ReviewLayer = class {
       button(note.drift.current ? "Keep new look" : "Remove", () => this.browser.review.acceptDrift(note.id));
       return;
     }
-    if (note.status === "open" && note.thread.length <= 1) button("Edit", () => this.startEditing(note.id, "edit"));
+    if (note.status === "open") {
+      if (note.thread.length <= 1) button("Edit", () => this.startEditing(note.id, "edit"));
+      return;
+    }
     button("Remove", () => this.browser.review.remove(note.id));
+  }
+  deleteNote(id) {
+    var _a7;
+    if (((_a7 = this.editing) == null ? void 0 : _a7.id) === id) this.editing = null;
+    if (this.focusedNote === id) this.focusedNote = null;
+    this.outlineEl.hide();
+    this.browser.review.remove(id);
   }
   startEditing(id, kind) {
     var _a7;

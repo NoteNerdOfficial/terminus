@@ -657,9 +657,18 @@ export class ReviewLayer {
     intent.createSpan({ text: INTENT_LABELS[note.intent] });
     setTooltip(intent, `${INTENT_LABELS[note.intent]}: ${INTENT_HINTS[note.intent]}`);
     head.createSpan({ cls: "terminus-review-status", text: statusLabel(note) });
-    const locate = head.createEl("button", { cls: "clickable-icon terminus-review-locate", attr: { type: "button", "aria-label": "Show on the page" } });
+    // The card's icon buttons, as one evenly spaced group.
+    const tools = head.createSpan({ cls: "terminus-review-card-tools" });
+    const locate = tools.createEl("button", { cls: "clickable-icon terminus-review-locate", attr: { type: "button", "aria-label": "Show on the page" } });
     setIcon(locate, "locate");
     locate.addEventListener("click", () => void this.reveal(note));
+    // Until it's sent, a comment is only the user's: deletable from the
+    // card's head in every state of the card, the edit box included.
+    if (note.status === "open") {
+      const del = tools.createEl("button", { cls: "clickable-icon terminus-review-delete", attr: { type: "button", "aria-label": "Delete comment" } });
+      setIcon(del, "trash-2");
+      del.addEventListener("click", () => this.deleteNote(note.id));
+    }
 
     // What the user said comes first; what it's about, second.
     const [first, ...rest] = note.thread;
@@ -712,7 +721,6 @@ export class ReviewLayer {
     switch (note.status) {
       case "open":
         if (note.thread.length === 1) button("Edit", () => this.startEditing(note.id, "edit"));
-        button("Delete", () => this.browser.review.remove(note.id));
         break;
       case "sent":
         actions.createSpan({ cls: "terminus-review-waiting", text: `Waiting on ${this.browser.terminalName(note.sentTo)}` });
@@ -741,8 +749,19 @@ export class ReviewLayer {
       button(note.drift.current ? "Keep new look" : "Remove", () => this.browser.review.acceptDrift(note.id));
       return;
     }
-    if (note.status === "open" && note.thread.length <= 1) button("Edit", () => this.startEditing(note.id, "edit"));
+    if (note.status === "open") {
+      // Removed from the head's delete button while unsent.
+      if (note.thread.length <= 1) button("Edit", () => this.startEditing(note.id, "edit"));
+      return;
+    }
     button("Remove", () => this.browser.review.remove(note.id));
+  }
+
+  private deleteNote(id: string): void {
+    if (this.editing?.id === id) this.editing = null;
+    if (this.focusedNote === id) this.focusedNote = null;
+    this.outlineEl.hide();
+    this.browser.review.remove(id);
   }
 
   private startEditing(id: string, kind: "edit" | "follow-up"): void {

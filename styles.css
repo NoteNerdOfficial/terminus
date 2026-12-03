@@ -5136,16 +5136,46 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   background: var(--color-orange);
 }
 
-/* Show-on-page: quiet until the card is hovered or it has focus. */
-.terminus-review-card .terminus-review-locate {
-  opacity: 0;
-  transition: opacity 120ms ease-out;
+/* Show-on-page and Delete: one group, same box and glyph size, so they
+   sit evenly after the status rather than each bringing its own padding. */
+.terminus-review-card-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -4px;
 }
 
-.terminus-review-card:hover .terminus-review-locate,
-.terminus-review-card.is-focused .terminus-review-locate,
+.terminus-review-card-tools .clickable-icon {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.terminus-review-card-tools .clickable-icon svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.75px;
+}
+
+/* Show-on-page: always there, faint until pointed at. */
+.terminus-review-card .terminus-review-locate {
+  color: var(--text-faint);
+}
+
+.terminus-review-card .terminus-review-locate:hover,
 .terminus-review-card .terminus-review-locate:focus-visible {
-  opacity: 1;
+  color: var(--text-normal);
+}
+
+/* Delete, on an unsent comment: always there, so it can be found. */
+.terminus-review-card .terminus-review-delete {
+  color: var(--text-faint);
+}
+
+.terminus-review-card .terminus-review-delete:hover,
+.terminus-review-card .terminus-review-delete:focus-visible {
+  color: var(--text-error);
 }
 
 .terminus-review-comment {
