@@ -16,6 +16,7 @@
  * its own.
  */
 
+import { isUnderPath } from "./pageMoves";
 import type { PinPlace } from "./pinPlace";
 
 /** What the user wants done about an element: see INTENT_HINTS. */
@@ -128,8 +129,30 @@ export interface ReviewNote {
   baseline: Fingerprint | null;
   /** Keep only: set while the element doesn't match its baseline. */
   drift: KeepDrift | null;
+  /** Set while the page it was left on is gone: no pin is drawn for it,
+   *  and the tray offers to move it to another page or delete it. */
+  orphaned: Orphaned | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Why a note's page is gone. */
+export interface Orphaned {
+  /** `deleted`: its file is gone. `moved`: its file was renamed or moved
+   *  somewhere Terminus can't tell the page's new address for. */
+  why: "deleted" | "moved";
+  /** Where the file went, for `moved`. */
+  to?: string;
+  at: number;
+}
+
+/** A note's page, for moving it to another one. */
+export interface NotePage {
+  pageKey: string;
+  pageUrl: string;
+  href: string;
+  sourcePath: string | null;
+  pageTitle?: string;
 }
 
 export const MAX_NOTE_LENGTH = 4000;
@@ -179,6 +202,7 @@ export class ReviewBook {
       place: input.place ?? null,
       baseline: input.intent === "keep" ? (input.baseline ?? null) : null,
       drift: null,
+      orphaned: null,
       createdAt: at,
       updatedAt: at,
     };
@@ -239,6 +263,60 @@ export class ReviewBook {
   retext(id: string, text: string): void {
     const note = this.notes.get(id);
     if (note?.place) note.place = { ...note.place, text };
+  }
+
+  /** Notes on pages built from this file, or from any file in this folder. */
+  fromSource(path: string): ReviewNote[] {
+    return this.all().filter((note) => note.sourcePath !== null && isUnderPath(note.sourcePath, path));
+  }
+
+  /**
+   * Moves notes to another page: the one their file was renamed to, or the
+   * one the user moved them to. They're no longer orphaned; their pins
+   * find their elements on the new page by text, as on the old.
+   */
+  relocate(moves: (NotePage & { id: string })[]): void {
+    let changed = false;
+    for (const move of moves) {
+      const note = this.notes.get(move.id);
+      if (!note) continue;
+      note.pageKey = move.pageKey;
+      note.pageUrl = move.pageUrl;
+      note.href = move.href;
+      note.sourcePath = move.sourcePath;
+      if (move.pageTitle !== undefined) note.pageTitle = move.pageTitle;
+      note.orphaned = null;
+      note.updatedAt = this.now();
+      changed = true;
+    }
+    if (changed) this.emit(null);
+  }
+
+  /** The notes' page is gone. Already-orphaned notes keep their reason
+   *  unless it's new news: a file moved and then deleted is deleted. */
+  orphan(ids: string[], why: Orphaned["why"], to?: string): void {
+    let changed = false;
+    for (const id of ids) {
+      const note = this.notes.get(id);
+      if (!note || (note.orphaned?.why === why && note.orphaned.to === to)) continue;
+      note.orphaned = { why, ...(to !== undefined ? { to } : {}), at: this.now() };
+      note.updatedAt = this.now();
+      changed = true;
+    }
+    if (changed) this.emit(null);
+  }
+
+  /** The notes' page is back where it was, so their pins are too. */
+  restore(ids: string[]): void {
+    let changed = false;
+    for (const id of ids) {
+      const note = this.notes.get(id);
+      if (!note?.orphaned) continue;
+      note.orphaned = null;
+      note.updatedAt = this.now();
+      changed = true;
+    }
+    if (changed) this.emit(null);
   }
 
   /** After the user sends notes to an agent. */

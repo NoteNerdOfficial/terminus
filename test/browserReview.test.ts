@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
 import { BrowserSiteRegistry, siteNeedsReload, withoutQuery } from "../src/browser/sites";
+import { isUnderPath, movedPath, servedPageMoved } from "../src/browser/pageMoves";
 import { ReviewBook, composeReviewPrompt, diffFingerprints, elementLabel, inlineCode, siteOfPageKey, type PickedElement } from "../src/browser/review";
 
 const BUTTON: PickedElement = {
@@ -286,5 +287,64 @@ describe("keep at another page width", () => {
     assert.deepEqual(diffFingerprints(before, { ...before, styles: { "font-size": "31px", color: "black" }, viewport: 600 }), []);
     assert.deepEqual(diffFingerprints(before, { ...before, styles: { "font-size": "31px", color: "black" }, viewport: 800 }), ['font-size: "36px" → "31px"']);
     assert.deepEqual(diffFingerprints(before, { ...before, styles: { "font-size": "31px", color: "red" }, viewport: 600 }), ['color: "black" → "red"']);
+  });
+});
+
+describe("notes when their page's file moves or goes", () => {
+  const SERVED = { pageKey: "file:/vault/proto/screens/a.html", href: "http://127.0.0.1:1/serve/0123456789abcdef0123456789abcdef/screens/a.html" };
+
+  it("knows what's in a folder, by whole segments", () => {
+    assert.equal(isUnderPath("/vault/proto/a.html", "/vault/proto"), true);
+    assert.equal(isUnderPath("/vault/proto", "/vault/proto"), true);
+    assert.equal(isUnderPath("/vault/prototype/a.html", "/vault/proto"), false);
+    assert.equal(isUnderPath("C:\\vault\\proto\\a.html", "C:\\vault\\proto"), true);
+    assert.equal(movedPath("/vault/proto/a.html", "/vault/proto", "/vault/old"), "/vault/old/a.html");
+    assert.equal(movedPath("/vault/other/a.html", "/vault/proto", "/vault/old"), null);
+  });
+
+  it("follows a served page moved inside its folder", () => {
+    assert.deepEqual(servedPageMoved(SERVED, "/vault/proto/screens/sign up.html"), {
+      pageKey: "file:/vault/proto/screens/sign up.html",
+      href: "http://127.0.0.1:1/serve/0123456789abcdef0123456789abcdef/screens/sign%20up.html",
+      pageUrl: "proto/screens/sign up.html",
+    });
+  });
+
+  it("keeps a folder's index addressed as its folder", () => {
+    const index = { pageKey: "file:/vault/proto/screens/index.html", href: "http://127.0.0.1:1/serve/0123456789abcdef0123456789abcdef/screens/" };
+    assert.equal(servedPageMoved(index, "/vault/proto/flows/index.html")?.href, "http://127.0.0.1:1/serve/0123456789abcdef0123456789abcdef/flows/");
+  });
+
+  it("can't follow a page out of its served folder, or a site's page", () => {
+    assert.equal(servedPageMoved(SERVED, "/vault/elsewhere/a.html"), null);
+    assert.equal(servedPageMoved(SERVED, "/vault/proto/.hidden/a.html"), null);
+    assert.equal(servedPageMoved({ pageKey: "site:publisher:/notes/a", href: "http://127.0.0.1:2/notes/a" }, "/vault/b.md"), null);
+  });
+
+  it("orphans, moves and restores notes, telling listeners once each", () => {
+    const b = book();
+    const one = addNote(b);
+    const two = addNote(b, "Second");
+    let heard = 0;
+    b.onChange(() => heard++);
+    assert.deepEqual(b.fromSource("/vault/proto").map((n) => n.id), [one.id, two.id]);
+    assert.deepEqual(b.fromSource("/vault/pro"), []);
+
+    b.orphan([one.id, two.id], "deleted");
+    assert.equal(heard, 1);
+    assert.equal(b.get(one.id)!.orphaned?.why, "deleted");
+    b.orphan([one.id], "deleted");
+    assert.equal(heard, 1, "orphaning again for the same reason is no news");
+
+    b.restore([two.id]);
+    assert.equal(b.get(two.id)!.orphaned, null);
+
+    b.relocate([{ id: one.id, pageKey: "file:/vault/proto/b.html", pageUrl: "proto/b.html", href: "http://127.0.0.1:1/serve/x/b.html", sourcePath: "/vault/proto/b.html", pageTitle: "B" }]);
+    const moved = b.get(one.id)!;
+    assert.equal(moved.orphaned, null);
+    assert.equal(moved.pageKey, "file:/vault/proto/b.html");
+    assert.equal(moved.pageTitle, "B");
+    assert.equal(moved.thread[0]?.text, "Too close to the field above");
+    assert.deepEqual(b.forPage("file:/vault/proto/b.html").map((n) => n.id), [one.id]);
   });
 });

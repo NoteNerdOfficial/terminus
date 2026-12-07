@@ -21521,6 +21521,50 @@ var PendingChangesView = class extends import_obsidian19.ItemView {
   }
 };
 
+// src/browser/pageMoves.ts
+function isUnderPath(path, folder) {
+  if (path === folder) return true;
+  const base = folder.replace(/[\\/]+$/, "");
+  return base !== "" && (path.startsWith(`${base}/`) || path.startsWith(`${base}\\`));
+}
+function movedPath(path, from, to) {
+  if (!isUnderPath(path, from)) return null;
+  return to + path.slice(from.replace(/[\\/]+$/, "").length);
+}
+function servedPageMoved(note, source) {
+  if (!note.pageKey.startsWith("file:")) return null;
+  let url;
+  try {
+    url = new URL(note.href);
+  } catch (e) {
+    return null;
+  }
+  const request = parseServeRequest(url.pathname);
+  if (request.kind !== "file") return null;
+  const relative = request.wantsDirectory ? [...request.segments, INDEX_FILE].join("/") : request.segments.join("/");
+  const key = note.pageKey.slice("file:".length);
+  if (!key.endsWith(`/${relative}`)) return null;
+  const root = key.slice(0, key.length - relative.length - 1);
+  if (!isUnderPath(source, root) || source === root) return null;
+  const moved = source.slice(root.replace(/[\\/]+$/, "").length + 1).replace(/\\/g, "/");
+  const segments = moved.split("/");
+  if (segments.some((segment2) => segment2 === "" || segment2.startsWith("."))) return null;
+  const asFolder = request.wantsDirectory && segments[segments.length - 1] === INDEX_FILE;
+  const shown = asFolder ? segments.slice(0, -1) : segments;
+  const path = shown.map(encodeURIComponent).join("/") + (asFolder && shown.length ? "/" : "");
+  return {
+    pageKey: `file:${root}/${moved}`,
+    href: `${url.origin}${SERVE_PREFIX}${request.siteId}/${path}`,
+    pageUrl: `${lastSegment(root)}/${moved}`
+  };
+}
+var INDEX_FILE = "index.html";
+function lastSegment(path) {
+  var _a7;
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return (_a7 = parts[parts.length - 1]) != null ? _a7 : path;
+}
+
 // src/browser/review.ts
 var INTENT_LABELS = {
   change: "Change",
@@ -21577,6 +21621,7 @@ var ReviewBook = class {
       place: (_b = input.place) != null ? _b : null,
       baseline: input.intent === "keep" ? (_c2 = input.baseline) != null ? _c2 : null : null,
       drift: null,
+      orphaned: null,
       createdAt: at3,
       updatedAt: at3
     };
@@ -21630,6 +21675,57 @@ var ReviewBook = class {
   retext(id, text) {
     const note = this.notes.get(id);
     if (note == null ? void 0 : note.place) note.place = { ...note.place, text };
+  }
+  /** Notes on pages built from this file, or from any file in this folder. */
+  fromSource(path) {
+    return this.all().filter((note) => note.sourcePath !== null && isUnderPath(note.sourcePath, path));
+  }
+  /**
+   * Moves notes to another page: the one their file was renamed to, or the
+   * one the user moved them to. They're no longer orphaned; their pins
+   * find their elements on the new page by text, as on the old.
+   */
+  relocate(moves) {
+    let changed = false;
+    for (const move of moves) {
+      const note = this.notes.get(move.id);
+      if (!note) continue;
+      note.pageKey = move.pageKey;
+      note.pageUrl = move.pageUrl;
+      note.href = move.href;
+      note.sourcePath = move.sourcePath;
+      if (move.pageTitle !== void 0) note.pageTitle = move.pageTitle;
+      note.orphaned = null;
+      note.updatedAt = this.now();
+      changed = true;
+    }
+    if (changed) this.emit(null);
+  }
+  /** The notes' page is gone. Already-orphaned notes keep their reason
+   *  unless it's new news: a file moved and then deleted is deleted. */
+  orphan(ids, why, to) {
+    var _a7;
+    let changed = false;
+    for (const id of ids) {
+      const note = this.notes.get(id);
+      if (!note || ((_a7 = note.orphaned) == null ? void 0 : _a7.why) === why && note.orphaned.to === to) continue;
+      note.orphaned = { why, ...to !== void 0 ? { to } : {}, at: this.now() };
+      note.updatedAt = this.now();
+      changed = true;
+    }
+    if (changed) this.emit(null);
+  }
+  /** The notes' page is back where it was, so their pins are too. */
+  restore(ids) {
+    let changed = false;
+    for (const id of ids) {
+      const note = this.notes.get(id);
+      if (!(note == null ? void 0 : note.orphaned)) continue;
+      note.orphaned = null;
+      note.updatedAt = this.now();
+      changed = true;
+    }
+    if (changed) this.emit(null);
   }
   /** After the user sends notes to an agent. */
   markSent(ids, token) {
@@ -27265,6 +27361,8 @@ var ReviewLayer = class {
     this.focusedNote = null;
     /** Which note's follow-up or edit box is open in the tray. */
     this.editing = null;
+    /** The page the tray was last drawn for, to keep its scroll on a redraw. */
+    this.trayPageKey = null;
     /** Called when picking turns on or off, for the toolbar. */
     this.onModeChange = null;
     // ---- Keep ----
@@ -27309,8 +27407,12 @@ var ReviewLayer = class {
   }
   /** Notes on the page showing now. */
   notesHere() {
+    const key = this.currentPageKey();
+    return key ? this.browser.review.forPage(key).filter((note) => !note.orphaned) : [];
+  }
+  currentPageKey() {
     const url = this.view.currentUrl();
-    return url ? this.browser.review.forPage(this.browser.pageKey(this.view, url)) : [];
+    return url ? this.browser.pageKey(this.view, url) : null;
   }
   // ---- Picking ----
   async togglePicking() {
@@ -27516,6 +27618,8 @@ var ReviewLayer = class {
     this.render();
     void this.view.driver.highlight(null);
     this.scheduleKeepCheck();
+    const url = this.view.currentUrl();
+    if (url && url !== "about:blank") void this.browser.checkPageSource(this.view, url);
   }
   /** Looks at the page's kept elements once it has settled. */
   scheduleKeepCheck(delay = KEEP_CHECK_DELAY_MS) {
@@ -27716,8 +27820,12 @@ var ReviewLayer = class {
     }
   }
   renderTray() {
+    var _a7, _b;
     if (!this.trayEl.isShown()) return;
     const tray = this.trayEl;
+    const pageKey = this.currentPageKey();
+    const scrolled = pageKey !== null && pageKey === this.trayPageKey ? (_b = (_a7 = tray.querySelector(".terminus-review-list")) == null ? void 0 : _a7.scrollTop) != null ? _b : 0 : 0;
+    this.trayPageKey = pageKey;
     tray.empty();
     const notes = this.notesHere();
     const head = tray.createDiv({ cls: "terminus-review-tray-head" });
@@ -27727,9 +27835,11 @@ var ReviewLayer = class {
     (0, import_obsidian25.setIcon)(close, "x");
     close.addEventListener("click", () => this.toggleTray());
     const list = tray.createDiv({ cls: "terminus-review-list" });
-    if (notes.length === 0) this.renderEmpty(list);
+    const orphans = this.browser.review.all().filter((n) => n.orphaned && this.sameSite(n));
+    if (notes.length === 0 && orphans.length === 0) this.renderEmpty(list);
     for (const note of notes) this.renderCard(list, note);
-    const elsewhere = this.browser.review.all().filter((n) => !notes.includes(n) && n.status !== "resolved" && this.sameSite(n));
+    if (orphans.length) this.renderOrphans(list, orphans);
+    const elsewhere = this.browser.review.all().filter((n) => !notes.includes(n) && !n.orphaned && n.status !== "resolved" && this.sameSite(n));
     if (elsewhere.length) {
       const other = tray.createDiv({ cls: "terminus-review-elsewhere" });
       const pages = /* @__PURE__ */ new Map();
@@ -27761,6 +27871,7 @@ var ReviewLayer = class {
       clear.addEventListener("click", () => this.browser.review.clear(this.notesHere()[0].pageKey, true));
     }
     this.markMissing(notes);
+    if (scrolled) list.scrollTop = scrolled;
   }
   /** No comments here yet: what review is, and how to start. */
   renderEmpty(list) {
@@ -27783,6 +27894,44 @@ var ReviewLayer = class {
     reviewIcon(start, "crosshair");
     start.createSpan({ text: "Start reviewing" });
     start.addEventListener("click", () => void this.togglePicking());
+  }
+  /**
+   * Notes whose page is gone: its file was deleted, or moved where
+   * Terminus can't tell the page's new address. No pin is drawn for them,
+   * which on a not-found page would point at nothing. The user can move
+   * one to the page showing now, where its pin finds its element by text
+   * as before, or delete it.
+   */
+  renderOrphans(list, orphans) {
+    var _a7;
+    const section = list.createDiv({ cls: "terminus-review-orphans" });
+    section.createDiv({ cls: "terminus-review-orphans-title", text: orphans.length === 1 ? "From a page that's gone" : `${orphans.length} from pages that are gone` });
+    const here = this.browser.pageFor(this.view);
+    for (const note of orphans) {
+      const card = section.createDiv({ cls: "terminus-review-card is-orphaned", attr: { "data-note": note.id, "data-status": "orphaned" } });
+      card.dataset.intent = note.intent;
+      const head = card.createDiv({ cls: "terminus-review-card-head" });
+      head.createSpan({ cls: "terminus-review-badge", text: note.id.slice(1) });
+      const intent = head.createSpan({ cls: "terminus-review-card-intent" });
+      reviewIcon(intent, INTENT_ICONS[note.intent]);
+      intent.createSpan({ text: INTENT_LABELS[note.intent] });
+      head.createSpan({ cls: "terminus-review-status", text: ((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "deleted" ? "Page deleted" : "Page moved" });
+      const first = note.thread[0];
+      if ((first == null ? void 0 : first.by) === "user") card.createDiv({ cls: "terminus-review-comment", text: first.text });
+      card.createDiv({ cls: "terminus-review-element", text: elementLabel(note.element) });
+      card.createDiv({ cls: "terminus-review-where", text: orphanText(note) });
+      const actions = card.createDiv({ cls: "terminus-review-card-actions" });
+      if (here && here.pageKey !== note.pageKey) {
+        const move = actions.createEl("button", { cls: "mod-cta", text: "Move to this page", attr: { type: "button" } });
+        (0, import_obsidian25.setTooltip)(move, `Pin it on ${here.pageUrl}. Its pin finds the element by its text, as it did on the old page.`);
+        move.addEventListener("click", () => {
+          this.focusedNote = note.id;
+          this.browser.review.relocate([{ id: note.id, ...here }]);
+        });
+      }
+      const del = actions.createEl("button", { text: "Delete", attr: { type: "button" } });
+      del.addEventListener("click", () => this.deleteNote(note.id));
+    }
   }
   sameSite(note) {
     const url = this.view.currentUrl();
@@ -27989,7 +28138,7 @@ var ReviewLayer = class {
   // ---- Sending ----
   /** Open notes on this page and the site's other pages. */
   sendable() {
-    return this.browser.review.all().filter((n) => n.status === "open" && (this.notesHere().includes(n) || this.sameSite(n)));
+    return this.browser.review.all().filter((n) => n.status === "open" && !n.orphaned && (this.notesHere().includes(n) || this.sameSite(n)));
   }
   openSendMenu(event) {
     const notes = this.sendable();
@@ -28064,6 +28213,14 @@ function anchorWithin(point, rect) {
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
   const clamp = (n) => Math.min(1, Math.max(0, n));
   return { rx: clamp((point.x - rect.x) / rect.width), ry: clamp((point.y - rect.y) / rect.height) };
+}
+function orphanText(note) {
+  var _a7;
+  const page = note.pageUrl || note.pageTitle;
+  if (((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "moved") {
+    return note.orphaned.to ? `Its file moved to ${note.orphaned.to}. Open the page it's on now, then move the comment there.` : `${page} moved. Open the page it's on now, then move the comment there.`;
+  }
+  return `${page} was deleted.`;
 }
 
 // src/browser/sites.ts
@@ -31884,6 +32041,7 @@ var BrowserApi = class {
     return this.plugin.agentBrowser.review.all().filter((note) => siteOfPageKey(note.pageKey) === site);
   }
   describeNote(note) {
+    var _a7;
     return {
       note: note.id,
       status: note.status,
@@ -31895,6 +32053,7 @@ var BrowserApi = class {
       selector: note.element.selector,
       screenshot: note.screenshotPath,
       changed: note.drift ? note.drift.changes : void 0,
+      page_gone: note.orphaned ? note.orphaned.why === "deleted" ? "deleted" : `moved to ${(_a7 = note.orphaned.to) != null ? _a7 : "somewhere else"}` : void 0,
       thread: note.thread.map((entry) => ({ by: entry.by === "user" ? "user" : entry.who || "agent", text: entry.text }))
     };
   }
@@ -32437,7 +32596,7 @@ function pageDependsOn(source, changed, vaultBases) {
 
 // src/browser/StaticSites.ts
 var import_terminus_node_bridge35 = __toESM(require_dist());
-var INDEX_FILE = "index.html";
+var INDEX_FILE2 = "index.html";
 var StaticSites = class {
   constructor(port) {
     this.port = port;
@@ -32482,7 +32641,7 @@ var StaticSites = class {
         res.end();
         return;
       }
-      target = (0, import_terminus_node_bridge35.pathJoin)(target, INDEX_FILE);
+      target = (0, import_terminus_node_bridge35.pathJoin)(target, INDEX_FILE2);
       kind = await (0, import_terminus_node_bridge35.fileKind)(target);
     }
     if (kind !== "file") return send(res, 404, "Not found");
@@ -32529,6 +32688,114 @@ var AgentBrowser = class {
     });
     void (0, import_terminus_node_bridge36.realPathIfExists)(this.plugin.getVaultBasePath()).then((real) => this.vaultRealBase = real);
     this.plugin.registerEvent(this.plugin.app.vault.on("modify", (file) => this.vaultFileChanged(file.path)));
+    this.plugin.registerEvent(this.plugin.app.vault.on("rename", (file, oldPath) => this.vaultFileMoved(oldPath, file.path)));
+    this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.vaultFileDeleted(file.path)));
+    this.plugin.registerEvent(this.plugin.app.vault.on("create", (file) => this.vaultFileCreated(file.path)));
+  }
+  vaultBases() {
+    const base = this.plugin.getVaultBasePath();
+    return this.vaultRealBase && this.vaultRealBase !== base ? [base, this.vaultRealBase] : [base];
+  }
+  /** A file or folder in the vault was renamed or moved: notes on pages
+   *  built from it move with it where Terminus knows the page's new
+   *  address, and are orphaned where it doesn't. */
+  vaultFileMoved(oldPath, newPath) {
+    var _a7, _b, _c2, _d, _e4, _f;
+    const moves = [];
+    const lost = /* @__PURE__ */ new Map();
+    for (const base of this.vaultBases()) {
+      const from = (0, import_terminus_node_bridge36.pathJoin)(base, oldPath);
+      const to2 = (0, import_terminus_node_bridge36.pathJoin)(base, newPath);
+      for (const note of this.review.fromSource(from)) {
+        const source = movedPath(note.sourcePath, from, to2);
+        if (source === null) continue;
+        const served = servedPageMoved(note, source);
+        if (served) {
+          moves.push({ id: note.id, ...served, sourcePath: source });
+        } else {
+          const where = (_b = movedPath((_a7 = this.vaultRelative(note.sourcePath)) != null ? _a7 : oldPath, oldPath, newPath)) != null ? _b : newPath;
+          lost.set(where, [...(_c2 = lost.get(where)) != null ? _c2 : [], note.id]);
+        }
+      }
+    }
+    const home = [];
+    for (const note of this.review.all()) {
+      const to2 = ((_d = note.orphaned) == null ? void 0 : _d.why) === "moved" ? note.orphaned.to : void 0;
+      if (to2 === void 0) continue;
+      const now = movedPath(to2, oldPath, newPath);
+      if (now === null) continue;
+      if (note.sourcePath && this.vaultRelative(note.sourcePath) === now) home.push(note.id);
+      else lost.set(now, [...(_e4 = lost.get(now)) != null ? _e4 : [], note.id]);
+    }
+    const to = this.vaultBases().map((base) => (0, import_terminus_node_bridge36.pathJoin)(base, newPath));
+    for (const note of this.review.all()) {
+      if (((_f = note.orphaned) == null ? void 0 : _f.why) === "deleted" && note.sourcePath !== null && to.includes(note.sourcePath)) home.push(note.id);
+    }
+    this.review.relocate(moves);
+    this.review.restore(home);
+    for (const [where, ids] of lost) this.review.orphan(ids, "moved", where);
+  }
+  /** A file or folder in the vault was deleted: its pages' notes are orphaned. */
+  vaultFileDeleted(path) {
+    var _a7;
+    const ids = /* @__PURE__ */ new Set();
+    for (const base of this.vaultBases()) for (const note of this.review.fromSource((0, import_terminus_node_bridge36.pathJoin)(base, path))) ids.add(note.id);
+    for (const note of this.review.all()) {
+      if (((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "moved" && note.orphaned.to !== void 0 && isUnderPath(note.orphaned.to, path)) ids.add(note.id);
+    }
+    this.review.orphan([...ids], "deleted");
+  }
+  /** A file is back where a deleted one was (an undo, or an agent writing
+   *  it again): its notes are pinned on it again. */
+  vaultFileCreated(path) {
+    const paths = this.vaultBases().map((base) => (0, import_terminus_node_bridge36.pathJoin)(base, path));
+    const back = this.review.all().filter((note) => {
+      var _a7;
+      return ((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "deleted" && note.sourcePath !== null && paths.includes(note.sourcePath);
+    });
+    this.review.restore(back.map((note) => note.id));
+  }
+  /** A vault file's path inside the vault, or null when it's outside. */
+  vaultRelative(path) {
+    for (const base of this.vaultBases()) {
+      if (path !== base && isUnderPath(path, base)) return path.slice(base.replace(/[\\/]+$/, "").length + 1).replace(/\\/g, "/");
+    }
+    return null;
+  }
+  /**
+   * After a page loads: whether the file behind it is there. A file
+   * deleted outside the vault, where no vault event says so, shows up
+   * here, as a not-found page whose notes would otherwise be pinned on it.
+   * Only a served folder's page is orphaned this way: a registered site's
+   * sourceFor may name something other than a file, and its files are in
+   * the vault, where a delete is an event. Any page whose file is there
+   * gets its deleted notes back.
+   */
+  async checkPageSource(view, url) {
+    const source = this.sourceFor(view, url);
+    if (!source) return;
+    const notes = this.review.forPage(this.pageKey(view, url));
+    if (notes.length === 0) return;
+    const kind = await (0, import_terminus_node_bridge36.fileKind)(source).catch(() => void 0);
+    if (kind === void 0) return;
+    if (kind !== null) this.review.restore(notes.filter((note) => {
+      var _a7;
+      return ((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "deleted";
+    }).map((note) => note.id));
+    else if (this.servedFile(view, url)) this.review.orphan(notes.filter((note) => !note.orphaned).map((note) => note.id), "deleted");
+  }
+  /** The current page's address and file, for moving notes onto it. */
+  pageFor(view) {
+    var _a7;
+    const url = view.currentUrl();
+    if (!url || url === "about:blank") return null;
+    return {
+      pageKey: this.pageKey(view, url),
+      pageUrl: this.displayUrl(url, view),
+      href: (_a7 = url.split(/[?#]/, 1)[0]) != null ? _a7 : url,
+      sourcePath: this.sourceFor(view, url),
+      pageTitle: view.getDisplayText()
+    };
   }
   vaultFileChanged(vaultPath) {
     const base = this.plugin.getVaultBasePath();
@@ -32761,7 +33028,7 @@ var AgentBrowser = class {
     const vault = this.plugin.getVaultBasePath();
     const url = view.currentUrl();
     const site = url ? siteOfPageKey(this.pageKey(view, url)) : null;
-    const standingKeeps = this.review.all().filter((note) => note.intent === "keep" && note.status !== "open" && site !== null && siteOfPageKey(note.pageKey) === site);
+    const standingKeeps = this.review.all().filter((note) => note.intent === "keep" && note.status !== "open" && !note.orphaned && site !== null && siteOfPageKey(note.pageKey) === site);
     return composeReviewPrompt(notes, {
       standingKeeps,
       browserId: canReply ? view.publicId : null,

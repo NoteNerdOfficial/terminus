@@ -5314,6 +5314,33 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   flex: none;
 }
 
+/* Notes whose page was deleted or moved: no pin, so set apart and muted. */
+.terminus-review-orphans {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.terminus-review-orphans-title {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  padding-top: var(--size-4-2);
+}
+
+.terminus-review-card.is-orphaned {
+  border-style: dashed;
+}
+
+.terminus-review-card.is-orphaned .terminus-review-comment {
+  color: var(--text-muted);
+}
+
+/* Why the page is gone, and for a moved file where it went: always shown. */
+.terminus-review-card.is-orphaned .terminus-review-where {
+  display: block;
+}
+
 .terminus-agent-browser-page {
   position: absolute;
   inset: 0;

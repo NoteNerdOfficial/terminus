@@ -318,6 +318,7 @@ export class BrowserApi {
       selector: note.element.selector,
       screenshot: note.screenshotPath,
       changed: note.drift ? note.drift.changes : undefined,
+      page_gone: note.orphaned ? (note.orphaned.why === "deleted" ? "deleted" : `moved to ${note.orphaned.to ?? "somewhere else"}`) : undefined,
       thread: note.thread.map((entry) => ({ by: entry.by === "user" ? "user" : entry.who || "agent", text: entry.text })),
     };
   }

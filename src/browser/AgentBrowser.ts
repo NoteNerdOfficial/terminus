@@ -15,8 +15,9 @@ import {
 import type TerminusPlugin from "../main";
 import { AGENT_BROWSER_PARTITION, AGENT_BROWSER_VIEW_TYPE, AgentBrowserView } from "./AgentBrowserView";
 import { isAllowedBrowserUrl, parseServeRequest } from "./policy";
-import { ReviewBook, composeReviewPrompt, siteOfPageKey, type ReviewNote } from "./review";
+import { ReviewBook, composeReviewPrompt, siteOfPageKey, type NotePage, type ReviewNote } from "./review";
 import { pageDependsOn } from "./pageFiles";
+import { isUnderPath, movedPath, servedPageMoved } from "./pageMoves";
 import { BrowserSiteRegistry, siteNeedsReload, withoutQuery } from "./sites";
 import { StaticSites } from "./StaticSites";
 
@@ -74,6 +75,118 @@ export class AgentBrowser {
     // reports changes made outside it too, such as an agent's.
     void realPathIfExists(this.plugin.getVaultBasePath()).then((real) => (this.vaultRealBase = real));
     this.plugin.registerEvent(this.plugin.app.vault.on("modify", (file) => this.vaultFileChanged(file.path)));
+    // Review notes follow their page when its file is renamed or moved, and
+    // say so rather than pin themselves onto an error page when it's deleted.
+    this.plugin.registerEvent(this.plugin.app.vault.on("rename", (file, oldPath) => this.vaultFileMoved(oldPath, file.path)));
+    this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.vaultFileDeleted(file.path)));
+    this.plugin.registerEvent(this.plugin.app.vault.on("create", (file) => this.vaultFileCreated(file.path)));
+  }
+
+  private vaultBases(): string[] {
+    const base = this.plugin.getVaultBasePath();
+    return this.vaultRealBase && this.vaultRealBase !== base ? [base, this.vaultRealBase] : [base];
+  }
+
+  /** A file or folder in the vault was renamed or moved: notes on pages
+   *  built from it move with it where Terminus knows the page's new
+   *  address, and are orphaned where it doesn't. */
+  private vaultFileMoved(oldPath: string, newPath: string): void {
+    const moves: Parameters<ReviewBook["relocate"]>[0] = [];
+    const lost = new Map<string, string[]>();
+    for (const base of this.vaultBases()) {
+      const from = pathJoin(base, oldPath);
+      const to = pathJoin(base, newPath);
+      for (const note of this.review.fromSource(from)) {
+        const source = movedPath(note.sourcePath!, from, to);
+        if (source === null) continue;
+        const served = servedPageMoved(note, source);
+        if (served) {
+          moves.push({ id: note.id, ...served, sourcePath: source });
+        } else {
+          const where = movedPath(this.vaultRelative(note.sourcePath!) ?? oldPath, oldPath, newPath) ?? newPath;
+          lost.set(where, [...(lost.get(where) ?? []), note.id]);
+        }
+      }
+    }
+    // Notes orphaned by an earlier move: home again when the file is
+    // renamed back, else following it to where it's gone now.
+    const home: string[] = [];
+    for (const note of this.review.all()) {
+      const to = note.orphaned?.why === "moved" ? note.orphaned.to : undefined;
+      if (to === undefined) continue;
+      const now = movedPath(to, oldPath, newPath);
+      if (now === null) continue;
+      if (note.sourcePath && this.vaultRelative(note.sourcePath) === now) home.push(note.id);
+      else lost.set(now, [...(lost.get(now) ?? []), note.id]);
+    }
+    // A file moved onto a deleted one's path, as a save through a temporary
+    // file can look: the deleted one is back.
+    const to = this.vaultBases().map((base) => pathJoin(base, newPath));
+    for (const note of this.review.all()) {
+      if (note.orphaned?.why === "deleted" && note.sourcePath !== null && to.includes(note.sourcePath)) home.push(note.id);
+    }
+    this.review.relocate(moves);
+    this.review.restore(home);
+    for (const [where, ids] of lost) this.review.orphan(ids, "moved", where);
+  }
+
+  /** A file or folder in the vault was deleted: its pages' notes are orphaned. */
+  private vaultFileDeleted(path: string): void {
+    const ids = new Set<string>();
+    for (const base of this.vaultBases()) for (const note of this.review.fromSource(pathJoin(base, path))) ids.add(note.id);
+    for (const note of this.review.all()) {
+      if (note.orphaned?.why === "moved" && note.orphaned.to !== undefined && isUnderPath(note.orphaned.to, path)) ids.add(note.id);
+    }
+    this.review.orphan([...ids], "deleted");
+  }
+
+  /** A file is back where a deleted one was (an undo, or an agent writing
+   *  it again): its notes are pinned on it again. */
+  private vaultFileCreated(path: string): void {
+    const paths = this.vaultBases().map((base) => pathJoin(base, path));
+    const back = this.review.all().filter((note) => note.orphaned?.why === "deleted" && note.sourcePath !== null && paths.includes(note.sourcePath));
+    this.review.restore(back.map((note) => note.id));
+  }
+
+  /** A vault file's path inside the vault, or null when it's outside. */
+  private vaultRelative(path: string): string | null {
+    for (const base of this.vaultBases()) {
+      if (path !== base && isUnderPath(path, base)) return path.slice(base.replace(/[\\/]+$/, "").length + 1).replace(/\\/g, "/");
+    }
+    return null;
+  }
+
+  /**
+   * After a page loads: whether the file behind it is there. A file
+   * deleted outside the vault, where no vault event says so, shows up
+   * here, as a not-found page whose notes would otherwise be pinned on it.
+   * Only a served folder's page is orphaned this way: a registered site's
+   * sourceFor may name something other than a file, and its files are in
+   * the vault, where a delete is an event. Any page whose file is there
+   * gets its deleted notes back.
+   */
+  async checkPageSource(view: AgentBrowserView, url: string): Promise<void> {
+    const source = this.sourceFor(view, url);
+    if (!source) return;
+    const notes = this.review.forPage(this.pageKey(view, url));
+    if (notes.length === 0) return;
+    const kind = await fileKind(source).catch(() => undefined);
+    if (kind === undefined) return; // Couldn't tell: change nothing.
+    if (kind !== null) this.review.restore(notes.filter((note) => note.orphaned?.why === "deleted").map((note) => note.id));
+    else if (this.servedFile(view, url)) this.review.orphan(notes.filter((note) => !note.orphaned).map((note) => note.id), "deleted");
+  }
+
+  /** The current page's address and file, for moving notes onto it. */
+  pageFor(view: AgentBrowserView): (NotePage & { pageTitle: string }) | null {
+    const url = view.currentUrl();
+    if (!url || url === "about:blank") return null;
+    return {
+      pageKey: this.pageKey(view, url),
+      pageUrl: this.displayUrl(url, view),
+      href: url.split(/[?#]/, 1)[0] ?? url,
+      sourcePath: this.sourceFor(view, url),
+      pageTitle: view.getDisplayText(),
+    };
   }
 
   private vaultFileChanged(vaultPath: string): void {
@@ -339,7 +452,7 @@ export class AgentBrowser {
     const site = url ? siteOfPageKey(this.pageKey(view, url)) : null;
     const standingKeeps = this.review
       .all()
-      .filter((note) => note.intent === "keep" && note.status !== "open" && site !== null && siteOfPageKey(note.pageKey) === site);
+      .filter((note) => note.intent === "keep" && note.status !== "open" && !note.orphaned && site !== null && siteOfPageKey(note.pageKey) === site);
     return composeReviewPrompt(notes, {
       standingKeeps,
       browserId: canReply ? view.publicId : null,

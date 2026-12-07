@@ -68,6 +68,8 @@ export class ReviewLayer {
   private focusedNote: string | null = null;
   /** Which note's follow-up or edit box is open in the tray. */
   private editing: { id: string; kind: "edit" | "follow-up" } | null = null;
+  /** The page the tray was last drawn for, to keep its scroll on a redraw. */
+  private trayPageKey: string | null = null;
   private offBook: () => void;
   /** Called when picking turns on or off, for the toolbar. */
   onModeChange: (() => void) | null = null;
@@ -124,8 +126,13 @@ export class ReviewLayer {
 
   /** Notes on the page showing now. */
   notesHere(): ReviewNote[] {
+    const key = this.currentPageKey();
+    return key ? this.browser.review.forPage(key).filter((note) => !note.orphaned) : [];
+  }
+
+  private currentPageKey(): string | null {
     const url = this.view.currentUrl();
-    return url ? this.browser.review.forPage(this.browser.pageKey(this.view, url)) : [];
+    return url ? this.browser.pageKey(this.view, url) : null;
   }
 
   // ---- Picking ----
@@ -348,6 +355,8 @@ export class ReviewLayer {
     this.render();
     void this.view.driver.highlight(null);
     this.scheduleKeepCheck();
+    const url = this.view.currentUrl();
+    if (url && url !== "about:blank") void this.browser.checkPageSource(this.view, url);
   }
 
   // ---- Keep ----
@@ -565,6 +574,12 @@ export class ReviewLayer {
   private renderTray(): void {
     if (!this.trayEl.isShown()) return;
     const tray = this.trayEl;
+    // The tray is drawn afresh on every change, so the list would jump back
+    // to its top whenever the user acts on a card or an agent answers. On
+    // the same page it stays where it was; on a new page it starts at the top.
+    const pageKey = this.currentPageKey();
+    const scrolled = pageKey !== null && pageKey === this.trayPageKey ? tray.querySelector<HTMLElement>(".terminus-review-list")?.scrollTop ?? 0 : 0;
+    this.trayPageKey = pageKey;
     tray.empty();
     const notes = this.notesHere();
     const head = tray.createDiv({ cls: "terminus-review-tray-head" });
@@ -575,10 +590,12 @@ export class ReviewLayer {
     close.addEventListener("click", () => this.toggleTray());
 
     const list = tray.createDiv({ cls: "terminus-review-list" });
-    if (notes.length === 0) this.renderEmpty(list);
+    const orphans = this.browser.review.all().filter((n) => n.orphaned && this.sameSite(n));
+    if (notes.length === 0 && orphans.length === 0) this.renderEmpty(list);
     for (const note of notes) this.renderCard(list, note);
+    if (orphans.length) this.renderOrphans(list, orphans);
 
-    const elsewhere = this.browser.review.all().filter((n) => !notes.includes(n) && n.status !== "resolved" && this.sameSite(n));
+    const elsewhere = this.browser.review.all().filter((n) => !notes.includes(n) && !n.orphaned && n.status !== "resolved" && this.sameSite(n));
     if (elsewhere.length) {
       const other = tray.createDiv({ cls: "terminus-review-elsewhere" });
       const pages = new Map<string, ReviewNote>();
@@ -611,6 +628,7 @@ export class ReviewLayer {
       clear.addEventListener("click", () => this.browser.review.clear(this.notesHere()[0]!.pageKey, true));
     }
     this.markMissing(notes);
+    if (scrolled) list.scrollTop = scrolled;
   }
 
   /** No comments here yet: what review is, and how to start. */
@@ -634,6 +652,46 @@ export class ReviewLayer {
     reviewIcon(start, "crosshair");
     start.createSpan({ text: "Start reviewing" });
     start.addEventListener("click", () => void this.togglePicking());
+  }
+
+  /**
+   * Notes whose page is gone: its file was deleted, or moved where
+   * Terminus can't tell the page's new address. No pin is drawn for them,
+   * which on a not-found page would point at nothing. The user can move
+   * one to the page showing now, where its pin finds its element by text
+   * as before, or delete it.
+   */
+  private renderOrphans(list: HTMLElement, orphans: ReviewNote[]): void {
+    const section = list.createDiv({ cls: "terminus-review-orphans" });
+    section.createDiv({ cls: "terminus-review-orphans-title", text: orphans.length === 1 ? "From a page that's gone" : `${orphans.length} from pages that are gone` });
+    const here = this.browser.pageFor(this.view);
+    for (const note of orphans) {
+      // Its own status, so it doesn't wear the colours of where it had got
+      // to (a green "Check the fix") when there's nothing left to check.
+      const card = section.createDiv({ cls: "terminus-review-card is-orphaned", attr: { "data-note": note.id, "data-status": "orphaned" } });
+      card.dataset.intent = note.intent;
+      const head = card.createDiv({ cls: "terminus-review-card-head" });
+      head.createSpan({ cls: "terminus-review-badge", text: note.id.slice(1) });
+      const intent = head.createSpan({ cls: "terminus-review-card-intent" });
+      reviewIcon(intent, INTENT_ICONS[note.intent]);
+      intent.createSpan({ text: INTENT_LABELS[note.intent] });
+      head.createSpan({ cls: "terminus-review-status", text: note.orphaned?.why === "deleted" ? "Page deleted" : "Page moved" });
+      const first = note.thread[0];
+      if (first?.by === "user") card.createDiv({ cls: "terminus-review-comment", text: first.text });
+      card.createDiv({ cls: "terminus-review-element", text: elementLabel(note.element) });
+      card.createDiv({ cls: "terminus-review-where", text: orphanText(note) });
+      const actions = card.createDiv({ cls: "terminus-review-card-actions" });
+      if (here && here.pageKey !== note.pageKey) {
+        const move = actions.createEl("button", { cls: "mod-cta", text: "Move to this page", attr: { type: "button" } });
+        setTooltip(move, `Pin it on ${here.pageUrl}. Its pin finds the element by its text, as it did on the old page.`);
+        move.addEventListener("click", () => {
+          this.focusedNote = note.id;
+          this.browser.review.relocate([{ id: note.id, ...here }]);
+        });
+      }
+      const del = actions.createEl("button", { text: "Delete", attr: { type: "button" } });
+      del.addEventListener("click", () => this.deleteNote(note.id));
+    }
   }
 
   private sameSite(note: ReviewNote): boolean {
@@ -855,7 +913,7 @@ export class ReviewLayer {
 
   /** Open notes on this page and the site's other pages. */
   private sendable(): ReviewNote[] {
-    return this.browser.review.all().filter((n) => n.status === "open" && (this.notesHere().includes(n) || this.sameSite(n)));
+    return this.browser.review.all().filter((n) => n.status === "open" && !n.orphaned && (this.notesHere().includes(n) || this.sameSite(n)));
   }
 
   private openSendMenu(event: MouseEvent): void {
@@ -955,4 +1013,15 @@ function anchorWithin(point: { x: number; y: number }, rect: Rect | null): { rx:
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
   const clamp = (n: number): number => Math.min(1, Math.max(0, n));
   return { rx: clamp((point.x - rect.x) / rect.width), ry: clamp((point.y - rect.y) / rect.height) };
+}
+
+/** Why an orphaned note's page is gone, on its card. */
+function orphanText(note: ReviewNote): string {
+  const page = note.pageUrl || note.pageTitle;
+  if (note.orphaned?.why === "moved") {
+    return note.orphaned.to
+      ? `Its file moved to ${note.orphaned.to}. Open the page it's on now, then move the comment there.`
+      : `${page} moved. Open the page it's on now, then move the comment there.`;
+  }
+  return `${page} was deleted.`;
 }
