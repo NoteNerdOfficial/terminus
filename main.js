@@ -25909,6 +25909,32 @@ function parseKey(spec) {
   return { electronKey, text: shortcut ? "" : key, modifiers };
 }
 
+// src/browser/shortcuts.ts
+var SHORTCUT_BINDING = "__terminusShortcut";
+function isReloadKey(e, mac) {
+  if (e.repeat || e.altKey || e.key !== "r" && e.key !== "R") return false;
+  return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+function shortcutScript(mac) {
+  return `(() => {
+  if (window.__terminusShortcuts) return;
+  window.__terminusShortcuts = true;
+  const isReloadKey = ${isReloadKey.toString()};
+  window.addEventListener("keydown", (e) => {
+    if (!isReloadKey(e, ${mac ? "true" : "false"})) return;
+    const send = window.${SHORTCUT_BINDING};
+    if (typeof send !== "function") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    send("reload");
+  }, true);
+})()`;
+}
+function shortcutFromBinding(params) {
+  const p2 = params;
+  return (p2 == null ? void 0 : p2.name) === SHORTCUT_BINDING && p2.payload === "reload" ? "reload" : null;
+}
+
 // src/browser/snapshot.ts
 var TRANSPARENT_ROLES = /* @__PURE__ */ new Set(["none", "generic", "presentation", "InlineTextBox", "LineBreak", "RootWebArea", "WebArea", "ignored"]);
 var TEXT_ROLES = /* @__PURE__ */ new Set(["StaticText", "text"]);
@@ -26951,6 +26977,11 @@ var BrowserDriver = class {
     this.onActivity = null;
     /** Told about each error the page logs to its console. */
     this.onConsoleError = null;
+    /** Told when the user presses a browser shortcut inside the page (see shortcuts.ts). */
+    this.onShortcut = null;
+    /** The debugger session the shortcut binding was added to: a new one
+     *  (after DevTools took the page, say) needs it again. */
+    this.shortcutSession = null;
     this.console = [];
     this.unsubscribers = [];
     this.highlightConfig = null;
@@ -26983,6 +27014,7 @@ var BrowserDriver = class {
     } catch (e) {
     }
     this.debugger = null;
+    this.shortcutSession = null;
     this.page = null;
   }
   summary() {
@@ -27196,6 +27228,35 @@ var BrowserDriver = class {
    *  retracing them to a pin (see TAP_RECORDER). Quiet when it can't. */
   async installTapRecorder() {
     await this.evaluate(TAP_RECORDER).catch(() => void 0);
+  }
+  /** Lets the page's own keys reach the view: Cmd/Ctrl+R reloads, as in a
+   *  browser, even while the page has focus (see shortcuts.ts). Registered
+   *  for documents to come and installed in the one showing. Quiet when it
+   *  can't: the toolbar's shortcut still works. */
+  async installShortcuts(mac) {
+    try {
+      const session = this.session();
+      if (this.shortcutSession !== session) {
+        this.shortcutSession = session;
+        this.unsubscribers.push(
+          session.onEvent((method, params) => {
+            var _a7;
+            if (method !== "Runtime.bindingCalled") return;
+            const shortcut = shortcutFromBinding(params);
+            if (!shortcut) return;
+            try {
+              (_a7 = this.onShortcut) == null ? void 0 : _a7.call(this, shortcut);
+            } catch (e) {
+            }
+          })
+        );
+        await session.send("Runtime.enable");
+        await session.send("Runtime.addBinding", { name: SHORTCUT_BINDING });
+        await session.send("Page.addScriptToEvaluateOnNewDocument", { source: shortcutScript(mac) });
+      }
+      await this.evaluate(shortcutScript(mac));
+    } catch (e) {
+    }
   }
   async stopPicking() {
     var _a7;
@@ -28395,6 +28456,9 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.historyCleared = false;
     /** Set once the first page has loaded; later ones get a reaction. */
     this.loadedOnce = false;
+    /** The page it was opened at, where the home button goes. For a plugin
+     *  site it may carry the site's token, so it's never shown or saved. */
+    this.homeUrl = null;
     this.urlEl = null;
     this.ownerEl = null;
     this.noticeEl = null;
@@ -28487,7 +28551,8 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     contentEl.empty();
     contentEl.addClass("terminus-agent-browser");
     const bar = contentEl.createDiv({ cls: "terminus-agent-browser-bar" });
-    this.iconEl = bar.createSpan({ cls: "terminus-agent-browser-icon" });
+    this.iconEl = this.barButton(bar, "globe", "Home", () => void this.goHome());
+    this.iconEl.addClass("terminus-agent-browser-icon");
     const back = this.barButton(bar, "arrow-left", "Back", () => {
       var _a8;
       if ((_a8 = this.page) == null ? void 0 : _a8.canGoBack()) this.page.goBack();
@@ -28525,6 +28590,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     webview.addEventListener("dom-ready", () => {
       this.onDomReady();
       void this.driver.installTapRecorder();
+      void this.driver.installShortcuts(import_obsidian26.Platform.isMacOS);
     });
     webview.addEventListener("did-start-navigation", (e) => this.onStartNavigation(e));
     webview.addEventListener("did-navigate", (e) => this.onNavigated(e.url, false));
@@ -28535,6 +28601,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     stage.createDiv({ cls: "terminus-agent-browser-edge" });
     this.driver.onActivity = (activity) => this.showActivity(activity);
     this.driver.onConsoleError = (message) => this.express("alarm", { doing: "Console error:", target: message });
+    this.driver.onShortcut = () => this.reloadFromKeyboard();
     try {
       this.cursor = new AgentCursor(stage, (_a7 = this.state.ownerLabel) != null ? _a7 : "Agent");
     } catch (err) {
@@ -28551,6 +28618,13 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
       var _a8;
       if (event.key === "Escape" && ((_a8 = this.review) == null ? void 0 : _a8.handleEscape())) event.preventDefault();
     });
+    this.scope = new import_obsidian26.Scope(this.app.scope);
+    for (const modifiers of [["Mod"], ["Mod", "Shift"]]) {
+      this.scope.register(modifiers, "r", () => {
+        this.reloadFromKeyboard();
+        return false;
+      });
+    }
     this.renderStrip();
     this.renderReviewButtons();
   }
@@ -28589,6 +28663,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     (_c2 = this.cursor) == null ? void 0 : _c2.dispose();
     this.driver.onActivity = null;
     this.driver.onConsoleError = null;
+    this.driver.onShortcut = null;
     this.driver.dispose();
     this.browser.viewClosed(this);
     this.page = null;
@@ -28601,10 +28676,11 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   }
   /** Opens an address. Throws for one the agent browser doesn't allow. */
   async navigate(url) {
-    var _a7;
+    var _a7, _b;
     if (!isAllowedBrowserUrl(url)) throw new Error(`The agent browser only opens pages on this computer, not ${url}`);
+    (_a7 = this.homeUrl) != null ? _a7 : this.homeUrl = url;
     this.state.url = url;
-    (_a7 = this.noticeEl) == null ? void 0 : _a7.hide();
+    (_b = this.noticeEl) == null ? void 0 : _b.hide();
     this.renderStrip();
     const page = await this.whenReady();
     await page.loadURL(url).catch((err) => {
@@ -28658,6 +28734,30 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   async reloadReporting() {
     try {
       await this.reloadPage();
+    } catch (err) {
+      new import_obsidian26.Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8e3);
+    }
+  }
+  /** Cmd/Ctrl+R, from the toolbar or the page. Not while a comment is
+   *  being written: a reload would lose it, and a shortcut is easy to hit
+   *  by accident (the Reload button still reloads). */
+  reloadFromKeyboard() {
+    var _a7;
+    if ((_a7 = this.review) == null ? void 0 : _a7.isComposing) {
+      new import_obsidian26.Notice("Terminus: finish or cancel the comment first; reloading would lose it.");
+      return;
+    }
+    void this.reloadReporting();
+  }
+  /** The home button: back to the page the browser was opened at. A plugin
+   *  site whose server has moved since is opened at its new address. */
+  async goHome() {
+    var _a7;
+    let url = this.homeUrl;
+    if (!url) return;
+    if (this.registeredSiteId) url = (_a7 = await this.browser.movedSiteUrl(this, url)) != null ? _a7 : url;
+    try {
+      await this.navigate(url);
     } catch (err) {
       new import_obsidian26.Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8e3);
     }

@@ -1,4 +1,4 @@
-import { ItemView, Notice, setIcon, setTooltip, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, Platform, Scope, setIcon, setTooltip, type Modifier, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { guestPageForWebContentsId, webContentsIdOf, type GuestPage } from "terminus-node-bridge";
 import { AgentCursor, type Expression } from "./agentCursor";
 import { BrowserDriver, type BrowserActivity } from "./BrowserDriver";
@@ -85,6 +85,9 @@ export class AgentBrowserView extends ItemView {
   private historyCleared = false;
   /** Set once the first page has loaded; later ones get a reaction. */
   private loadedOnce = false;
+  /** The page it was opened at, where the home button goes. For a plugin
+   *  site it may carry the site's token, so it's never shown or saved. */
+  private homeUrl: string | null = null;
   private urlEl: HTMLElement | null = null;
   private ownerEl: HTMLElement | null = null;
   private noticeEl: HTMLElement | null = null;
@@ -192,7 +195,9 @@ export class AgentBrowserView extends ItemView {
     contentEl.addClass("terminus-agent-browser");
 
     const bar = contentEl.createDiv({ cls: "terminus-agent-browser-bar" });
-    this.iconEl = bar.createSpan({ cls: "terminus-agent-browser-icon" });
+    // Doubles as Home: back to the page it was opened at.
+    this.iconEl = this.barButton(bar, "globe", "Home", () => void this.goHome());
+    this.iconEl.addClass("terminus-agent-browser-icon");
     const back = this.barButton(bar, "arrow-left", "Back", () => {
       if (this.page?.canGoBack()) this.page.goBack();
     });
@@ -236,6 +241,9 @@ export class AgentBrowserView extends ItemView {
       // Remembers the user's clicks on each page, for retracing them to a
       // review pin on a screen only clicks reach (see TAP_RECORDER).
       void this.driver.installTapRecorder();
+      // Cmd/Ctrl+R while the page itself has focus, where the view's own
+      // keymap below never sees the key.
+      void this.driver.installShortcuts(Platform.isMacOS);
     });
     webview.addEventListener("did-start-navigation", (e) => this.onStartNavigation(e as StartNavigationEvent));
     webview.addEventListener("did-navigate", (e) => this.onNavigated((e as NavigateEvent).url, false));
@@ -247,6 +255,7 @@ export class AgentBrowserView extends ItemView {
     stage.createDiv({ cls: "terminus-agent-browser-edge" });
     this.driver.onActivity = (activity) => this.showActivity(activity);
     this.driver.onConsoleError = (message) => this.express("alarm", { doing: "Console error:", target: message });
+    this.driver.onShortcut = () => this.reloadFromKeyboard();
     try {
       this.cursor = new AgentCursor(stage, this.state.ownerLabel ?? "Agent");
     } catch (err) {
@@ -264,6 +273,16 @@ export class AgentBrowserView extends ItemView {
     this.registerDomEvent(contentEl, "keydown", (event: KeyboardEvent) => {
       if (event.key === "Escape" && this.review?.handleEscape()) event.preventDefault();
     });
+    // Cmd/Ctrl+R (and with Shift) reloads, as in a browser, while the view
+    // has focus. Its own scope rather than a command's default hotkey, so
+    // it never takes the key anywhere else in Obsidian.
+    this.scope = new Scope(this.app.scope);
+    for (const modifiers of [["Mod"], ["Mod", "Shift"]] as Modifier[][]) {
+      this.scope.register(modifiers, "r", () => {
+        this.reloadFromKeyboard();
+        return false;
+      });
+    }
 
     this.renderStrip();
     this.renderReviewButtons();
@@ -304,6 +323,7 @@ export class AgentBrowserView extends ItemView {
     this.cursor?.dispose();
     this.driver.onActivity = null;
     this.driver.onConsoleError = null;
+    this.driver.onShortcut = null;
     this.driver.dispose();
     this.browser.viewClosed(this);
     this.page = null;
@@ -319,6 +339,7 @@ export class AgentBrowserView extends ItemView {
   /** Opens an address. Throws for one the agent browser doesn't allow. */
   async navigate(url: string): Promise<void> {
     if (!isAllowedBrowserUrl(url)) throw new Error(`The agent browser only opens pages on this computer, not ${url}`);
+    this.homeUrl ??= url;
     this.state.url = url;
     this.noticeEl?.hide();
     this.renderStrip();
@@ -380,6 +401,30 @@ export class AgentBrowserView extends ItemView {
   private async reloadReporting(): Promise<void> {
     try {
       await this.reloadPage();
+    } catch (err) {
+      new Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8000);
+    }
+  }
+
+  /** Cmd/Ctrl+R, from the toolbar or the page. Not while a comment is
+   *  being written: a reload would lose it, and a shortcut is easy to hit
+   *  by accident (the Reload button still reloads). */
+  private reloadFromKeyboard(): void {
+    if (this.review?.isComposing) {
+      new Notice("Terminus: finish or cancel the comment first; reloading would lose it.");
+      return;
+    }
+    void this.reloadReporting();
+  }
+
+  /** The home button: back to the page the browser was opened at. A plugin
+   *  site whose server has moved since is opened at its new address. */
+  private async goHome(): Promise<void> {
+    let url = this.homeUrl;
+    if (!url) return;
+    if (this.registeredSiteId) url = (await this.browser.movedSiteUrl(this, url)) ?? url;
+    try {
+      await this.navigate(url);
     } catch (err) {
       new Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8000);
     }

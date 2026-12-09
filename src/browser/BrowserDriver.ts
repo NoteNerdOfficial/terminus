@@ -1,5 +1,6 @@
 import type { ConsoleLevel, DebuggerSession, GuestPage } from "terminus-node-bridge";
 import { parseKey } from "./keys";
+import { SHORTCUT_BINDING, shortcutFromBinding, shortcutScript, type BrowserShortcut } from "./shortcuts";
 import { formatSnapshot, parseAxTree, type Snapshot } from "./snapshot";
 import type { Fingerprint, PickedElement } from "./review";
 import {
@@ -158,6 +159,11 @@ export class BrowserDriver {
   onActivity: ((activity: BrowserActivity) => void) | null = null;
   /** Told about each error the page logs to its console. */
   onConsoleError: ((message: string) => void) | null = null;
+  /** Told when the user presses a browser shortcut inside the page (see shortcuts.ts). */
+  onShortcut: ((shortcut: BrowserShortcut) => void) | null = null;
+  /** The debugger session the shortcut binding was added to: a new one
+   *  (after DevTools took the page, say) needs it again. */
+  private shortcutSession: DebuggerSession | null = null;
   private console: ConsoleEntry[] = [];
   private unsubscribers: (() => void)[] = [];
   private highlightConfig: Record<string, unknown> | null = null;
@@ -193,6 +199,7 @@ export class BrowserDriver {
       // The page may already be gone.
     }
     this.debugger = null;
+    this.shortcutSession = null;
     this.page = null;
   }
 
@@ -425,6 +432,39 @@ export class BrowserDriver {
    *  retracing them to a pin (see TAP_RECORDER). Quiet when it can't. */
   async installTapRecorder(): Promise<void> {
     await this.evaluate(TAP_RECORDER).catch(() => undefined);
+  }
+
+  /** Lets the page's own keys reach the view: Cmd/Ctrl+R reloads, as in a
+   *  browser, even while the page has focus (see shortcuts.ts). Registered
+   *  for documents to come and installed in the one showing. Quiet when it
+   *  can't: the toolbar's shortcut still works. */
+  async installShortcuts(mac: boolean): Promise<void> {
+    try {
+      const session = this.session();
+      if (this.shortcutSession !== session) {
+        this.shortcutSession = session;
+        this.unsubscribers.push(
+          session.onEvent((method, params) => {
+            if (method !== "Runtime.bindingCalled") return;
+            const shortcut = shortcutFromBinding(params);
+            if (!shortcut) return;
+            try {
+              this.onShortcut?.(shortcut);
+            } catch {
+              // The view's handling never breaks the page.
+            }
+          })
+        );
+        // Runtime first: without it Chromium adds the binding to no page,
+        // not even the one showing (checked in Obsidian's Electron).
+        await session.send("Runtime.enable");
+        await session.send("Runtime.addBinding", { name: SHORTCUT_BINDING });
+        await session.send("Page.addScriptToEvaluateOnNewDocument", { source: shortcutScript(mac) });
+      }
+      await this.evaluate(shortcutScript(mac));
+    } catch {
+      // Nothing to do: DevTools may hold the page.
+    }
   }
 
   async stopPicking(): Promise<void> {
