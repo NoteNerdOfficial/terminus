@@ -10,6 +10,10 @@ const BUSY_MS = 1400;
 const GLIDE_MS = 650;
 /** Room the speech bubble needs on its right before it flips to the left. */
 const BUBBLE_ROOM = 360;
+/** Between the pointer and the bubble's far side, on either side. */
+const BUBBLE_GAP = 66;
+/** Narrower than this the bubble says too little: it's clipped instead. */
+const BUBBLE_MIN = 140;
 /** Where the companion first appears when the agent's first action has no
  *  place on the page (reading it, say). */
 const ENTRY = { x: 28, y: 28 };
@@ -126,6 +130,7 @@ function describe(verb: string): { mood: Mood | null; doing: string } {
     [/^Pressed/, "typing", "Pressing"],
     [/^Picked/, "clicking", verb.replace(/^Picked/, "Picking")],
     [/^Read/, "reading", "Reading"],
+    [/^Editing/, "typing", verb],
     [/^Took/, "reading", "Taking"],
   ];
   for (const [pattern, mood, doing] of table) if (pattern.test(verb)) return { mood, doing };
@@ -205,7 +210,13 @@ export class AgentCursor {
     const point = activity.point ?? this.at ?? ENTRY;
     const stageWidth = this.el.parentElement?.clientWidth ?? 0;
     if (!this.at || point.x !== this.at.x || point.y !== this.at.y) this.glide(point);
-    this.el.toggleClass("is-flipped", point.x > stageWidth - BUBBLE_ROOM);
+    // The bubble goes on whichever side has room for it, the right unless
+    // the left has more; in a narrow pane it narrows to fit (its target
+    // ellipsizes) rather than run off the page.
+    const roomRight = stageWidth - point.x;
+    const flipped = roomRight < BUBBLE_ROOM && point.x > roomRight;
+    this.el.toggleClass("is-flipped", flipped);
+    this.el.setCssProps({ "--terminus-bubble-room": `${Math.max(BUBBLE_MIN, (flipped ? point.x : roomRight) - BUBBLE_GAP)}px` });
     this.el.removeClass("is-resting");
     this.el.show();
 

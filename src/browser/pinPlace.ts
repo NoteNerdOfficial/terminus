@@ -995,6 +995,107 @@ export const FINGERPRINTS_FOR = String.raw`function (queries) {
   });
 }`;
 
+/** Where an agent's edit lands on the page: see FIND_EDIT_TARGET. */
+export interface EditTarget {
+  /** Where the companion's pointer goes, in the top viewport, kept inside it. */
+  x: number;
+  y: number;
+  /** The element's own words, short, or null when it has none. */
+  text: string | null;
+  /** The selector that found it, when no text did: a style rule's edit,
+   *  say, which is about every element it matches, not this one's words. */
+  selector: string | null;
+  /** Where it is when it can't be seen from here; null when it can. */
+  offscreen: "above" | "below" | "left" | "right" | "hidden" | null;
+}
+
+/**
+ * Runs in the top page with EditHints (see editTargets.ts): the element an
+ * edit is about to change, as an EditTarget, or null when nothing on the
+ * page matches. Searches the top page and the frames it can reach. Text
+ * counts for more than a selector, since a rule's selector often matches
+ * many things; an element shown here beats one out of sight, and the
+ * innermost element holding a text is the one meant.
+ */
+export const FIND_EDIT_TARGET = String.raw`function (hints) {
+  ${HELPERS}
+  const LIMIT = 12;
+  const low = (s) => norm(s).toLowerCase();
+  const SKIP = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD)$/;
+  const docs = [];
+  (function collect(doc, depth) {
+    docs.push(doc);
+    if (depth >= 3) return;
+    for (const frame of Array.from(doc.getElementsByTagName("iframe"))) {
+      let inner = null;
+      try { inner = frame.contentDocument; } catch (e) { inner = null; }
+      if (inner && inner.body) collect(inner, depth + 1);
+    }
+  })(topWin.document, 0);
+
+  const scores = new Map();
+  const how = new Map();
+  const add = (el, points, selector) => {
+    scores.set(el, (scores.get(el) || 0) + points);
+    if (selector && !how.has(el)) how.set(el, selector);
+  };
+  for (const selector of hints.selectors) {
+    for (const doc of docs) {
+      let found = [];
+      try { found = Array.from(doc.querySelectorAll(selector)).slice(0, LIMIT); } catch (e) { found = []; }
+      for (const el of found) add(el, 1, selector);
+    }
+  }
+  for (const text of hints.texts) {
+    for (const doc of docs) {
+      if (!doc.body || !low(doc.body.textContent).includes(text)) continue;
+      const hits = [];
+      const walk = (el) => {
+        let deeper = false;
+        for (const child of Array.from(el.children)) {
+          if (hits.length >= LIMIT) return;
+          if (child.id === "osp-overlay-host" || SKIP.test(child.tagName)) continue;
+          if (low(child.textContent).includes(text)) { deeper = true; walk(child); }
+        }
+        if (!deeper && hits.length < LIMIT) hits.push(el);
+      };
+      walk(doc.body);
+      for (const el of hits) { add(el, 2, null); how.set(el, null); }
+    }
+  }
+
+  const viewW = topWin.innerWidth;
+  const viewH = topWin.innerHeight;
+  const found = [];
+  for (const [el, score] of scores) {
+    const doc = el.ownerDocument;
+    if (el === doc.body || el === doc.documentElement || !showing(el)) continue;
+    const r = topRect(el);
+    if (r.width < 1 && r.height < 1) continue;
+    const seen = r.bottom > 0 && r.right > 0 && r.top < viewH && r.left < viewW && inSight(el);
+    found.push({ el, score, r, seen });
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => b.score - a.score || Number(b.seen) - Number(a.seen));
+  const best = found[0];
+  const r = best.r;
+  let offscreen = null;
+  if (!best.seen) offscreen = r.top >= viewH ? "below" : r.bottom <= 0 ? "above" : r.left >= viewW ? "right" : r.right <= 0 ? "left" : "hidden";
+  const clampTo = (n, max) => Math.min(Math.max(n, 8), Math.max(8, max - 28));
+  const x = clampTo(r.left + Math.min(r.width / 2, 28), viewW);
+  const y = clampTo(r.top + Math.min(r.height / 2, 20), viewH);
+  const own = best.el.getAttribute("aria-label") || best.el.getAttribute("alt") || norm(best.el.textContent);
+  const selector = how.get(best.el) || null;
+  const text = selector ? null : own && own.length <= 60 ? own : own ? own.slice(0, 40) : null;
+  return { x, y, text, selector, offscreen };
+}`;
+
+export function isEditTarget(value: unknown): value is EditTarget {
+  if (typeof value !== "object" || value === null) return false;
+  const t = value as Record<string, unknown>;
+  return finite(t.x) && finite(t.y) && (t.text === null || typeof t.text === "string");
+}
+
 export function isPinPlace(value: unknown): value is PinPlace {
   if (typeof value !== "object" || value === null) return false;
   const p = value as Record<string, unknown>;

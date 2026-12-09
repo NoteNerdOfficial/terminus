@@ -178,6 +178,10 @@ export interface TerminusSettings {
   hasSeenBrowserNews: boolean;
   /** The review-mode "What's new" has been shown (or skipped on a new install). */
   hasSeenReviewNews: boolean;
+  /** Whether the Terminus browser shows an agent's companion: its cursor
+   *  as it acts, and where it's editing the page. Off from the browser's
+   *  own toolbar, for every browser at once. */
+  showBrowserCompanion: boolean;
   /** Multi-agent's terminal groups (see GroupStore). Kept while Classic is
    *  selected, like the per-mode settings. */
   groups: GroupsData;
@@ -237,6 +241,7 @@ export const DEFAULT_SETTINGS: TerminusSettings = {
   cursorBlink: true,
   scrollbackLines: 1000,
   autoThemeTerminal: true,
+  showBrowserCompanion: true,
   startupCommand: "",
   ribbonIcon: "square-terminal",
   wikiLinkInsertFormat: "wikilink",

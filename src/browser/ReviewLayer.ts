@@ -4,6 +4,7 @@ import { INTENTS, INTENT_ICONS, bindTextKeys, renderComposerFields, renderShortc
 import type { AgentBrowser } from "./AgentBrowser";
 import type { AgentBrowserView } from "./AgentBrowserView";
 import type { Rect } from "./BrowserDriver";
+import { hintsMatchNote, type EditHints } from "./editTargets";
 import { LOST_REASONS, pinInSight, type PinPlace, type PinQuery, type PinState } from "./pinPlace";
 import { INTENT_HINTS, INTENT_LABELS, STATUS_LABELS, elementLabel, siteOfPageKey, type Fingerprint, type PickedElement, type ReviewIntent, type ReviewNote } from "./review";
 
@@ -128,6 +129,22 @@ export class ReviewLayer {
   notesHere(): ReviewNote[] {
     const key = this.currentPageKey();
     return key ? this.browser.review.forPage(key).filter((note) => !note.orphaned) : [];
+  }
+
+  /**
+   * The pin of the comment an edit is working on, for the agent's companion
+   * to go to: a change this session was sent on this page whose element the
+   * edit names, or, when nothing on the page matched the edit and the
+   * session has only one such comment here, that one. Null when its pin
+   * isn't on screen.
+   */
+  pinForEdit(token: string, hints: EditHints[], onlyOne: boolean): { id: string; x: number; y: number } | null {
+    const waiting = this.notesHere().filter((note) => note.sentTo === token && note.status === "sent" && note.intent === "change");
+    const named = waiting.find((note) => hints.some((h) => hintsMatchNote(h, note.element)));
+    const note = named ?? (onlyOne && waiting.length === 1 ? waiting[0] : undefined);
+    const state = note ? this.pins.get(note.id) : undefined;
+    if (!note || state?.state !== "shown") return null;
+    return { id: note.id, x: state.x, y: state.y };
   }
 
   private currentPageKey(): string | null {

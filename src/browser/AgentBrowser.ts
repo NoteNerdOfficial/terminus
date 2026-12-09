@@ -16,6 +16,7 @@ import type TerminusPlugin from "../main";
 import { AGENT_BROWSER_PARTITION, AGENT_BROWSER_VIEW_TYPE, AgentBrowserView } from "./AgentBrowserView";
 import { isAllowedBrowserUrl, parseServeRequest } from "./policy";
 import { ReviewBook, composeReviewPrompt, siteOfPageKey, type NotePage, type ReviewNote } from "./review";
+import { editHints, isWebSource, type EditHints } from "./editTargets";
 import { pageDependsOn } from "./pageFiles";
 import { isUnderPath, movedPath, servedPageMoved } from "./pageMoves";
 import { BrowserSiteRegistry, siteNeedsReload, withoutQuery } from "./sites";
@@ -176,6 +177,19 @@ export class AgentBrowser {
     else if (this.servedFile(view, url)) this.review.orphan(notes.filter((note) => !note.orphaned).map((note) => note.id), "deleted");
   }
 
+  /** Whether browsers show an agent's companion (the toolbar's toggle). */
+  get companionShown(): boolean {
+    return this.plugin.settings.showBrowserCompanion;
+  }
+
+  /** From any browser's toolbar: shows or hides the companion in all of
+   *  them, and remembers it. */
+  async setCompanionShown(shown: boolean): Promise<void> {
+    this.plugin.settings.showBrowserCompanion = shown;
+    for (const view of this.views()) view.renderCompanion();
+    await this.plugin.saveSettings();
+  }
+
   /** The current page's address and file, for moving notes onto it. */
   pageFor(view: AgentBrowserView): (NotePage & { pageTitle: string }) | null {
     const url = view.currentUrl();
@@ -187,6 +201,58 @@ export class AgentBrowser {
       sourcePath: this.sourceFor(view, url),
       pageTitle: view.getDisplayText(),
     };
+  }
+
+  /**
+   * From a terminal's hooks: its Claude session is about to change a file
+   * (or, for a shell command, just has, before the page reloads with it).
+   * Every browser on screen showing a page built from that file sends the
+   * session's companion to the parts the change touches (see
+   * AgentBrowserView.agentEditing). A page whose files Terminus can't tell,
+   * such as a dev server's, is searched for any web file's edit, and shows
+   * it only when something on the page matches. Never throws: the edit
+   * goes ahead whatever happens here.
+   */
+  agentEditing(token: string, change: { filePath: string; oldText: string; newText: string }): void {
+    try {
+      if (!this.available() || !this.companionShown) return;
+      const bases = this.vaultBases();
+      const paths = this.pathVariants(change.filePath);
+      let hints: EditHints[] | null = null;
+      for (const view of this.views()) {
+        if (!view.isShown()) continue;
+        const url = view.currentUrl();
+        if (!url || url === "about:blank") continue;
+        const source = this.sourceFor(view, url);
+        const known = source !== null && paths.some((path) => pageDependsOn(source, path, bases));
+        if (!known && (source !== null || !isWebSource(change.filePath))) continue;
+        hints ??= editHints(change.filePath, change.oldText, change.newText);
+        if (!known && hints.length === 0) continue;
+        view.agentEditing({
+          token,
+          name: this.terminalName(token),
+          color: this.agentColor(token),
+          file: pathBasename(change.filePath),
+          hints,
+          known,
+        });
+      }
+    } catch (err) {
+      console.error("Terminus: couldn't show the agent's edit in the browser", err);
+    }
+  }
+
+  /** A path, and the same path through the vault's real folder or its
+   *  symlinked one, so a file is matched however it was named. */
+  private pathVariants(path: string): string[] {
+    const out = [path];
+    const base = this.plugin.getVaultBasePath();
+    const real = this.vaultRealBase;
+    if (!real || real === base) return out;
+    for (const [from, to] of [[base, real], [real, base]] as const) {
+      if (isUnderPath(path, from)) out.push(pathJoin(to, path.slice(from.replace(/[\\/]+$/, "").length + 1)));
+    }
+    return out;
   }
 
   private vaultFileChanged(vaultPath: string): void {

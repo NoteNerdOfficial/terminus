@@ -19321,6 +19321,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     if (live) {
       this.noteActivity(diff.filePath);
       this.plugin.agentSessionStore.fileEdited(this.token, diff.filePath, sessionIdentity(payload), payload.prompt_id);
+      this.plugin.agentBrowser.agentEditing(this.token, diff);
     }
     this.hookedFiles.add(diff.filePath);
     const editAgent = this.plugin.tracksSubagents && payload.agent_id ? { id: payload.agent_id, type: (_a7 = payload.agent_type) != null ? _a7 : "" } : null;
@@ -25636,6 +25637,8 @@ var EXPRESSION_MS = 1800;
 var BUSY_MS = 1400;
 var GLIDE_MS = 650;
 var BUBBLE_ROOM = 360;
+var BUBBLE_GAP = 66;
+var BUBBLE_MIN = 140;
 var ENTRY = { x: 28, y: 28 };
 var CURSOR = [
   "ooooooo.",
@@ -25727,6 +25730,7 @@ function describe(verb) {
     [/^Pressed/, "typing", "Pressing"],
     [/^Picked/, "clicking", verb.replace(/^Picked/, "Picking")],
     [/^Read/, "reading", "Reading"],
+    [/^Editing/, "typing", verb],
     [/^Took/, "reading", "Taking"]
   ];
   for (const [pattern, mood, doing] of table) if (pattern.test(verb)) return { mood, doing };
@@ -25778,7 +25782,10 @@ var AgentCursor = class {
     const point = (_b = (_a7 = activity.point) != null ? _a7 : this.at) != null ? _b : ENTRY;
     const stageWidth = (_d = (_c2 = this.el.parentElement) == null ? void 0 : _c2.clientWidth) != null ? _d : 0;
     if (!this.at || point.x !== this.at.x || point.y !== this.at.y) this.glide(point);
-    this.el.toggleClass("is-flipped", point.x > stageWidth - BUBBLE_ROOM);
+    const roomRight = stageWidth - point.x;
+    const flipped = roomRight < BUBBLE_ROOM && point.x > roomRight;
+    this.el.toggleClass("is-flipped", flipped);
+    this.el.setCssProps({ "--terminus-bubble-room": `${Math.max(BUBBLE_MIN, (flipped ? point.x : roomRight) - BUBBLE_GAP)}px` });
     this.el.removeClass("is-resting");
     this.el.show();
     window.clearTimeout(this.moodTimer);
@@ -26862,6 +26869,83 @@ var FINGERPRINTS_FOR = String.raw`function (queries) {
     return { text: (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 500), attrs, styles, viewport: viewOf(el).innerWidth };
   });
 }`;
+var FIND_EDIT_TARGET = String.raw`function (hints) {
+  ${HELPERS}
+  const LIMIT = 12;
+  const low = (s) => norm(s).toLowerCase();
+  const SKIP = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD)$/;
+  const docs = [];
+  (function collect(doc, depth) {
+    docs.push(doc);
+    if (depth >= 3) return;
+    for (const frame of Array.from(doc.getElementsByTagName("iframe"))) {
+      let inner = null;
+      try { inner = frame.contentDocument; } catch (e) { inner = null; }
+      if (inner && inner.body) collect(inner, depth + 1);
+    }
+  })(topWin.document, 0);
+
+  const scores = new Map();
+  const how = new Map();
+  const add = (el, points, selector) => {
+    scores.set(el, (scores.get(el) || 0) + points);
+    if (selector && !how.has(el)) how.set(el, selector);
+  };
+  for (const selector of hints.selectors) {
+    for (const doc of docs) {
+      let found = [];
+      try { found = Array.from(doc.querySelectorAll(selector)).slice(0, LIMIT); } catch (e) { found = []; }
+      for (const el of found) add(el, 1, selector);
+    }
+  }
+  for (const text of hints.texts) {
+    for (const doc of docs) {
+      if (!doc.body || !low(doc.body.textContent).includes(text)) continue;
+      const hits = [];
+      const walk = (el) => {
+        let deeper = false;
+        for (const child of Array.from(el.children)) {
+          if (hits.length >= LIMIT) return;
+          if (child.id === "osp-overlay-host" || SKIP.test(child.tagName)) continue;
+          if (low(child.textContent).includes(text)) { deeper = true; walk(child); }
+        }
+        if (!deeper && hits.length < LIMIT) hits.push(el);
+      };
+      walk(doc.body);
+      for (const el of hits) { add(el, 2, null); how.set(el, null); }
+    }
+  }
+
+  const viewW = topWin.innerWidth;
+  const viewH = topWin.innerHeight;
+  const found = [];
+  for (const [el, score] of scores) {
+    const doc = el.ownerDocument;
+    if (el === doc.body || el === doc.documentElement || !showing(el)) continue;
+    const r = topRect(el);
+    if (r.width < 1 && r.height < 1) continue;
+    const seen = r.bottom > 0 && r.right > 0 && r.top < viewH && r.left < viewW && inSight(el);
+    found.push({ el, score, r, seen });
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => b.score - a.score || Number(b.seen) - Number(a.seen));
+  const best = found[0];
+  const r = best.r;
+  let offscreen = null;
+  if (!best.seen) offscreen = r.top >= viewH ? "below" : r.bottom <= 0 ? "above" : r.left >= viewW ? "right" : r.right <= 0 ? "left" : "hidden";
+  const clampTo = (n, max) => Math.min(Math.max(n, 8), Math.max(8, max - 28));
+  const x = clampTo(r.left + Math.min(r.width / 2, 28), viewW);
+  const y = clampTo(r.top + Math.min(r.height / 2, 20), viewH);
+  const own = best.el.getAttribute("aria-label") || best.el.getAttribute("alt") || norm(best.el.textContent);
+  const selector = how.get(best.el) || null;
+  const text = selector ? null : own && own.length <= 60 ? own : own ? own.slice(0, 40) : null;
+  return { x, y, text, selector, offscreen };
+}`;
+function isEditTarget(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const t = value;
+  return finite(t.x) && finite(t.y) && (t.text === null || typeof t.text === "string");
+}
 function isPinPlace(value) {
   if (typeof value !== "object" || value === null) return false;
   const p2 = value;
@@ -27294,6 +27378,16 @@ var BrowserDriver = class {
     if (!Array.isArray(value)) throw new DriverError("page_error", "The page didn't answer");
     return queries.map((_3, i8) => isPinState(value[i8]) ? value[i8] : { state: "missing", why: "rewritten" });
   }
+  /**
+   * Where on the page an agent's edit lands (see FIND_EDIT_TARGET), or null
+   * when nothing there matches. Reads only; never reported as the agent's
+   * activity, and never throws: the edit goes ahead either way.
+   */
+  async findEditTarget(hints) {
+    if (!this.page || this.page.isDestroyed()) return null;
+    const value = await this.evaluate(`(${FIND_EDIT_TARGET})(${JSON.stringify(hints)})`).catch(() => null);
+    return isEditTarget(value) ? value : null;
+  }
   async fingerprintsFor(queries) {
     if (queries.length === 0) return [];
     const value = await this.evaluate(`(${FINGERPRINTS_FOR})(${JSON.stringify(queries)})`);
@@ -27468,6 +27562,228 @@ var BrowserDriver = class {
   }
 };
 
+// src/browser/editTargets.ts
+var MAX_EDIT_STOPS = 4;
+var MAX_TEXTS = 6;
+var MAX_SELECTORS = 6;
+var MAX_DIFF_CHARS = 4e5;
+var DIFF_BUDGET_MS = 40;
+var MAX_WIDEN = 3;
+function sourceKindOf(path) {
+  var _a7, _b, _c2;
+  const ext = (_c2 = (_b = (_a7 = /\.([a-z0-9]+)$/i.exec(path)) == null ? void 0 : _a7[1]) == null ? void 0 : _b.toLowerCase()) != null ? _c2 : "";
+  if (["html", "htm", "svg", "xhtml"].includes(ext)) return "markup";
+  if (["jsx", "tsx", "vue", "svelte", "astro"].includes(ext)) return "component";
+  if (["css", "scss", "sass", "less"].includes(ext)) return "css";
+  if (["js", "mjs", "cjs", "ts", "mts"].includes(ext)) return "script";
+  if (["md", "markdown"].includes(ext)) return "markdown";
+  return "other";
+}
+function isWebSource(path) {
+  return sourceKindOf(path) !== "other";
+}
+function changedRanges(oldText, newText) {
+  var _a7;
+  if (oldText === newText || oldText.length > MAX_DIFF_CHARS || newText.length > MAX_DIFF_CHARS) return [];
+  const parts = diffLines(oldText, newText, { timeout: DIFF_BUDGET_MS });
+  if (!parts) return [outerRange(oldText, newText)];
+  const ranges = [];
+  let line = 0;
+  let open = null;
+  for (const part of parts) {
+    const count = (_a7 = part.count) != null ? _a7 : part.value.split("\n").length - (part.value.endsWith("\n") ? 1 : 0);
+    if (part.added || part.removed) {
+      open != null ? open : open = { start: line, end: line };
+      if (part.removed) {
+        line += count;
+        open.end = line;
+      }
+      continue;
+    }
+    if (open) ranges.push(open);
+    open = null;
+    if (ranges.length >= MAX_EDIT_STOPS) return ranges;
+    line += count;
+  }
+  if (open && ranges.length < MAX_EDIT_STOPS) ranges.push(open);
+  return ranges;
+}
+function outerRange(oldText, newText) {
+  const a = oldText.split("\n");
+  const b3 = newText.split("\n");
+  let start = 0;
+  while (start < a.length && start < b3.length && a[start] === b3[start]) start++;
+  let tail = 0;
+  while (tail < a.length - start && tail < b3.length - start && a[a.length - 1 - tail] === b3[b3.length - 1 - tail]) tail++;
+  return { start, end: a.length - tail };
+}
+function editHints(path, oldText, newText) {
+  const kind = sourceKindOf(path);
+  if (kind === "other") return [];
+  const lines = oldText.split("\n");
+  const out = [];
+  for (const range of changedRanges(oldText, newText)) {
+    for (let widen = range.end > range.start ? 0 : 1; widen <= MAX_WIDEN; widen++) {
+      const start = Math.max(0, range.start - widen);
+      const end = Math.min(lines.length, range.end + widen);
+      const hints = hintsFor(kind, lines, start, end);
+      if (hints.texts.length || hints.selectors.length) {
+        out.push(hints);
+        break;
+      }
+    }
+  }
+  return out;
+}
+function hintsFor(kind, lines, start, end) {
+  const window2 = lines.slice(start, end).join("\n");
+  const before = lines.slice(0, start).join("\n");
+  const texts = [];
+  const selectors = [];
+  switch (kind) {
+    case "css":
+      selectors.push(...cssSelectors(before, window2));
+      break;
+    case "script":
+      scriptHints(window2, texts, selectors);
+      break;
+    case "markdown":
+      if (!inFrontmatter(lines, start)) texts.push(...markdownTexts(window2));
+      break;
+    case "markup":
+    case "component": {
+      const inside = embeddedIn(before);
+      if (inside === "style") {
+        selectors.push(...cssSelectors(before.slice(before.toLowerCase().lastIndexOf("<style")), window2));
+      } else if (inside === "script" || kind === "component" && looksLikeCode(window2)) {
+        scriptHints(window2, texts, selectors);
+        if (kind === "component") markupHints(window2, texts, selectors);
+      } else {
+        markupHints(window2, texts, selectors);
+      }
+      break;
+    }
+  }
+  return { texts: unique(texts).slice(0, MAX_TEXTS), selectors: unique(selectors).slice(0, MAX_SELECTORS) };
+}
+function cssSelectors(before, window2) {
+  const out = [];
+  const enclosing = enclosingRule(stripCssComments(before));
+  if (enclosing) out.push(...cleanSelectors(enclosing));
+  for (const match of stripCssComments(window2).matchAll(/([^{};]+)\{/g)) out.push(...cleanSelectors(match[1]));
+  return out;
+}
+function stripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?(\*\/|$)/g, "");
+}
+function enclosingRule(css) {
+  let depth = 0;
+  for (let i8 = css.length - 1; i8 >= 0; i8--) {
+    const c = css[i8];
+    if (c === "}") depth++;
+    else if (c === "{") {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      const head = css.slice(0, i8);
+      const from = Math.max(head.lastIndexOf("{"), head.lastIndexOf("}"), head.lastIndexOf(";"));
+      return head.slice(from + 1).replace(/^[\s\S]*<style[^>]*>/i, "");
+    }
+  }
+  return null;
+}
+var PSEUDO = /::?(hover|focus|focus-visible|focus-within|active|visited|link|target|checked|disabled|enabled|placeholder-shown|invalid|valid|before|after|first-letter|first-line|selection|placeholder|marker|backdrop|-webkit-[\w-]+|-moz-[\w-]+)(?![\w-])(\([^)]*\))?/g;
+function cleanSelectors(list) {
+  const out = [];
+  const trimmed = list.trim();
+  if (!trimmed || trimmed.startsWith("@")) return out;
+  for (const raw of trimmed.split(",")) {
+    const selector = raw.replace(PSEUDO, "").replace(/\s+/g, " ").trim();
+    if (!selector || /^(html|body|:root|\*|from|to|[\d.]+%)$/i.test(selector) || selector.includes("&")) continue;
+    if (selector.length > 200 || /[<>]\s*$|^[>+~]/.test(selector)) continue;
+    out.push(selector);
+  }
+  return out;
+}
+function embeddedIn(before) {
+  const lower = before.toLowerCase();
+  for (const tag of ["style", "script"]) {
+    const open = lower.lastIndexOf(`<${tag}`);
+    if (open !== -1 && open > lower.lastIndexOf(`</${tag}`)) return tag;
+  }
+  return null;
+}
+function looksLikeCode(window2) {
+  return !/<[a-zA-Z]/.test(window2) && /[;{}()=]/.test(window2);
+}
+function markupHints(window2, texts, selectors) {
+  for (const match of window2.matchAll(/\bid\s*=\s*["']([^"'{}$]+)["']/g)) selectors.push(`[id="${cssString(match[1].trim())}"]`);
+  for (const match of window2.matchAll(/\bclass(?:Name)?\s*=\s*["']([^"'{}$]+)["']/g)) {
+    const classes = match[1].split(/\s+/).filter((c) => /^[\w-]+$/.test(c)).slice(0, 3);
+    if (classes.length) selectors.push(classes.map((c) => `[class~="${c}"]`).join(""));
+  }
+  const text = window2.replace(/<!--[\s\S]*?(-->|$)/g, "\n").replace(/^[^<]*?>/, "\n").replace(/<[^>]*$/, "\n").replace(/<[^>]*>/g, "\n").replace(/\{[^{}]*\}/g, "\n");
+  for (const line of decodeEntities(text).split("\n")) {
+    const phrase = normalize(line);
+    if (isPhrase(phrase) && !/[{};=]|=>/.test(phrase)) texts.push(phrase);
+  }
+}
+function scriptHints(window2, texts, selectors) {
+  for (const match of window2.matchAll(/getElementById\(\s*["'`]([^"'`]+)["'`]/g)) selectors.push(`[id="${cssString(match[1])}"]`);
+  for (const match of window2.matchAll(/(?:querySelector(?:All)?|closest)\(\s*["'`]([^"'`$]+)["'`]/g)) selectors.push(...cleanSelectors(match[1]));
+  for (const match of window2.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g)) {
+    const value = match[2];
+    if (/^[.#/[]|:\/\/|^[\w-]+$|\$\{/.test(value)) continue;
+    const phrase = normalize(decodeEntities(value.replace(/<[^>]*>/g, " ")));
+    if (isPhrase(phrase)) texts.push(phrase);
+  }
+}
+function inFrontmatter(lines, at3) {
+  var _a7;
+  if (((_a7 = lines[0]) == null ? void 0 : _a7.trim()) !== "---") return false;
+  for (let i8 = 1; i8 < lines.length; i8++) if (lines[i8].trim() === "---") return at3 <= i8;
+  return false;
+}
+function markdownTexts(window2) {
+  const out = [];
+  for (const raw of window2.split("\n")) {
+    if (/^\s*(```|~~~|---\s*$|\|?\s*:?-{3,})/.test(raw)) continue;
+    const line = raw.replace(/^\s*>\s*(\[![\w-]+\][+-]?)?/, "").replace(/^\s*#{1,6}\s+/, "").replace(/^\s*([-*+]|\d+[.)])\s+(\[.\]\s+)?/, "").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, (_3, target) => target.replace(/#.*$/, "")).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ").replace(/(^|\s)#[\w/-]+/g, " ").replace(/[*_~`=]+/g, "");
+    for (const cell of line.split("|")) {
+      const phrase = normalize(decodeEntities(cell));
+      if (isPhrase(phrase)) out.push(phrase);
+    }
+  }
+  return out;
+}
+function isPhrase(phrase) {
+  var _a7, _b;
+  return phrase.length >= 3 && ((_b = (_a7 = phrase.match(/\p{L}/gu)) == null ? void 0 : _a7.length) != null ? _b : 0) >= 3;
+}
+function normalize(text) {
+  return text.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 120);
+}
+function decodeEntities(text) {
+  return text.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function cssString(value) {
+  return value.replace(/["\\]/g, "\\$&");
+}
+function unique(values) {
+  return [...new Set(values)];
+}
+function hintsMatchNote(hints, element) {
+  const own = [element.text, element.name].map(normalize).filter((t) => t.length >= 3);
+  for (const text of hints.texts) {
+    if (own.some((t) => t.includes(text) || text.length >= 8 && text.includes(t))) return true;
+  }
+  return hints.selectors.includes(element.selector);
+}
+function prettySelector(selector) {
+  return selector.replace(/\[id="([^"]+)"\]/g, "#$1").replace(/\[class~="([^"]+)"\]/g, ".$1");
+}
+
 // src/browser/ReviewLayer.ts
 var import_obsidian25 = require("obsidian");
 var FRAME_SETTLE_MS = 600;
@@ -27547,6 +27863,21 @@ var ReviewLayer = class {
   notesHere() {
     const key = this.currentPageKey();
     return key ? this.browser.review.forPage(key).filter((note) => !note.orphaned) : [];
+  }
+  /**
+   * The pin of the comment an edit is working on, for the agent's companion
+   * to go to: a change this session was sent on this page whose element the
+   * edit names, or, when nothing on the page matched the edit and the
+   * session has only one such comment here, that one. Null when its pin
+   * isn't on screen.
+   */
+  pinForEdit(token, hints, onlyOne) {
+    const waiting = this.notesHere().filter((note2) => note2.sentTo === token && note2.status === "sent" && note2.intent === "change");
+    const named = waiting.find((note2) => hints.some((h2) => hintsMatchNote(h2, note2.element)));
+    const note = named != null ? named : onlyOne && waiting.length === 1 ? waiting[0] : void 0;
+    const state = note ? this.pins.get(note.id) : void 0;
+    if (!note || (state == null ? void 0 : state.state) !== "shown") return null;
+    return { id: note.id, x: state.x, y: state.y };
   }
   currentPageKey() {
     const url = this.view.currentUrl();
@@ -28441,6 +28772,10 @@ var ACTING_MS = 2500;
 var SOURCE_SETTLE_MS = 400;
 var NOTE_SETTLE_MS = 1500;
 var COMPOSING_RETRY_MS = 1e3;
+var EDIT_STOP_MS = 900;
+var EDIT_LINGER_MS = 5e3;
+var SCAN_AFTER_MS = 2500;
+var MAX_EDIT_STOPS2 = 6;
 var AgentBrowserView = class extends import_obsidian26.ItemView {
   constructor(leaf, browser) {
     super(leaf);
@@ -28469,6 +28804,13 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.offReview = null;
     this.cursor = null;
     this.actingTimer = 0;
+    /** The session whose edits the companion is showing, in a browser it
+     *  may not otherwise have: its name and colour while it's there. */
+    this.editor = null;
+    this.editStops = [];
+    this.showingEdits = false;
+    this.editorTimer = 0;
+    this.scanTimer = 0;
     this.sourceTimer = 0;
     /** Vault files changed since the page was last brought up to date. */
     this.changedFiles = /* @__PURE__ */ new Set();
@@ -28478,6 +28820,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     /** Whether the page's files changed since it last loaded. */
     this.stale = false;
     this.reloadButton = null;
+    this.companionButton = null;
     this.liveReloadButton = null;
     /** A reload in progress, and whether another was asked for meanwhile. */
     this.reloading = null;
@@ -28573,11 +28916,14 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
       return (_a8 = this.review) == null ? void 0 : _a8.toggleTray();
     });
     this.notesButton.addClass("terminus-agent-browser-notes");
+    this.companionButton = this.barButton(bar, "bot", "Agent's companion", () => void this.browser.setCompanionShown(!this.browser.companionShown));
+    this.companionButton.addClass("terminus-agent-browser-companion");
     this.liveReloadButton = this.barButton(bar, "refresh-cw", "Live reload", () => this.toggleLiveReload());
     this.liveReloadButton.addClass("terminus-agent-browser-live-reload");
     this.reloadButton = this.barButton(bar, "rotate-cw", "Reload", () => void this.reloadReporting());
     this.reloadButton.addClass("terminus-agent-browser-reload");
     this.renderReloadButtons();
+    this.renderCompanion();
     this.noticeEl = contentEl.createDiv({ cls: "terminus-agent-browser-notice" });
     this.noticeEl.hide();
     const body = contentEl.createDiv({ cls: "terminus-agent-browser-body" });
@@ -28598,6 +28944,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     webview.addEventListener("page-title-updated", (e) => this.onTitle(e.title));
     webview.addEventListener("did-fail-load", (e) => this.onFailLoad(e));
     this.webview = webview;
+    stage.createDiv({ cls: "terminus-agent-browser-scan" }).createDiv({ cls: "terminus-agent-browser-scan-sweep" });
     stage.createDiv({ cls: "terminus-agent-browser-edge" });
     this.driver.onActivity = (activity) => this.showActivity(activity);
     this.driver.onConsoleError = (message) => this.express("alarm", { doing: "Console error:", target: message });
@@ -28660,6 +29007,9 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.offReview = null;
     window.clearTimeout(this.actingTimer);
     window.clearTimeout(this.sourceTimer);
+    window.clearTimeout(this.editorTimer);
+    window.clearTimeout(this.scanTimer);
+    this.editStops = [];
     (_c2 = this.cursor) == null ? void 0 : _c2.dispose();
     this.driver.onActivity = null;
     this.driver.onConsoleError = null;
@@ -28801,6 +29151,25 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.renderReloadButtons();
     if (this.liveReload && this.stale) void this.reloadReporting();
   }
+  /** Shows or hides the agent's companion, as the toolbar toggle has it
+   *  for every browser (see AgentBrowser.setCompanionShown). */
+  renderCompanion() {
+    const shown = this.browser.companionShown;
+    this.contentEl.toggleClass("hides-companion", !shown);
+    if (!shown) {
+      this.editStops = [];
+      window.clearTimeout(this.scanTimer);
+      this.contentEl.removeClass("is-agent-scanning");
+    }
+    const button = this.companionButton;
+    if (!button) return;
+    (0, import_obsidian26.setIcon)(button, shown ? "bot" : "bot-off");
+    button.toggleClass("is-active", !shown);
+    button.setAttr("aria-pressed", String(shown));
+    const label = shown ? "Agent's companion is shown: it acts out what an agent does here, goes where it's editing, and a scan line sweeps the page while it edits. Click to hide them" : "Agent's companion is hidden. Click to show it acting out what an agent does, where it's editing, and the scan line while it edits";
+    button.setAttr("aria-label", label);
+    (0, import_obsidian26.setTooltip)(button, label);
+  }
   renderReloadButtons() {
     const live = this.liveReload;
     if (this.liveReloadButton) {
@@ -28901,7 +29270,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   /** A face from the agent's companion for a moment that matters (see AgentCursor). */
   express(expression, say) {
     var _a7;
-    if (!this.hasAgent()) return;
+    if (!this.hasAgent() && !this.editor) return;
     (_a7 = this.cursor) == null ? void 0 : _a7.express(expression, say);
   }
   hasAgent() {
@@ -28910,8 +29279,11 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   /** Shows what the agent just did: the edge while it's acting, and its
    *  cursor acting it out (see AgentCursor). */
   showActivity(activity) {
-    var _a7;
     if (!this.hasAgent()) return;
+    this.act(activity);
+  }
+  act(activity) {
+    var _a7;
     const { contentEl } = this;
     contentEl.addClass("is-agent-acting");
     window.clearTimeout(this.actingTimer);
@@ -28921,6 +29293,70 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
       (_a8 = this.cursor) == null ? void 0 : _a8.rest();
     }, ACTING_MS);
     (_a7 = this.cursor) == null ? void 0 : _a7.show(activity);
+  }
+  /**
+   * From AgentBrowser: a Claude session is about to change a file this page
+   * is built from. Its companion goes to each part of the page the edit
+   * changes in turn and says what it is, Pen-style, before the page
+   * reloads with the change. Nothing, with the companion hidden. Any session's, the user's own browser
+   * included: the companion is shown in its name and colour while it works.
+   */
+  agentEditing(edit) {
+    if (!this.cursor || !this.browser.companionShown) return;
+    const stops = edit.hints.length ? edit.hints.map((hints) => ({ ...edit, hints })) : [{ ...edit, hints: null }];
+    this.editStops.push(...stops);
+    if (this.editStops.length > MAX_EDIT_STOPS2) this.editStops.splice(0, this.editStops.length - MAX_EDIT_STOPS2);
+    if (!this.showingEdits) void this.showEdits();
+  }
+  async showEdits() {
+    this.showingEdits = true;
+    try {
+      for (let stop = this.editStops.shift(); stop; stop = this.editStops.shift()) {
+        const shown = await this.showEdit(stop).catch((err) => {
+          console.error("Terminus: couldn't show the agent's edit", err);
+          return false;
+        });
+        if (shown) await new Promise((resolve) => window.setTimeout(resolve, EDIT_STOP_MS));
+      }
+    } finally {
+      this.showingEdits = false;
+    }
+  }
+  /** One stop: where it goes, in order of how sure it is. Returns whether
+   *  anything was shown. */
+  async showEdit(stop) {
+    var _a7, _b, _c2, _d;
+    if (!this.cursor || !this.isShown()) return false;
+    const hints = stop.hints ? [stop.hints] : [];
+    let pin = (_b = (_a7 = this.review) == null ? void 0 : _a7.pinForEdit(stop.token, hints, false)) != null ? _b : null;
+    const found = pin || !stop.hints ? null : await this.driver.findEditTarget(stop.hints);
+    if (!pin && !found && stop.known) pin = (_d = (_c2 = this.review) == null ? void 0 : _c2.pinForEdit(stop.token, hints, true)) != null ? _d : null;
+    if (!pin && !found && !stop.known) return false;
+    this.startEditing(stop);
+    if (pin) {
+      this.act({ verb: "Editing", target: `comment ${pin.id.slice(1)}`, point: { x: pin.x, y: pin.y } });
+    } else if (found) {
+      this.act({ verb: "Editing", target: editLabel(found), point: { x: found.x, y: found.y } });
+    } else {
+      this.act({ verb: "Editing", target: stop.file });
+    }
+    return true;
+  }
+  /** Shows the session that's editing as the companion's, for a while. */
+  startEditing(stop) {
+    var _a7;
+    const changed = ((_a7 = this.editor) == null ? void 0 : _a7.token) !== stop.token;
+    this.editor = { token: stop.token, name: stop.name, color: stop.color };
+    this.contentEl.addClass("is-agent-editing", "is-agent-scanning");
+    if (changed) this.renderStrip();
+    window.clearTimeout(this.scanTimer);
+    this.scanTimer = window.setTimeout(() => this.contentEl.removeClass("is-agent-scanning"), EDIT_STOP_MS + SCAN_AFTER_MS);
+    window.clearTimeout(this.editorTimer);
+    this.editorTimer = window.setTimeout(() => {
+      this.editor = null;
+      this.contentEl.removeClass("is-agent-editing");
+      this.renderStrip();
+    }, ACTING_MS + EDIT_LINGER_MS);
   }
   showNotice(text) {
     var _a7, _b;
@@ -28932,23 +29368,29 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.renderStrip();
   }
   renderStrip() {
-    var _a7, _b, _c2, _d, _e4, _f, _g, _h;
-    const color = this.browser.agentColor((_b = (_a7 = this.ownerToken) != null ? _a7 : [...this.sharedWith][0]) != null ? _b : null);
+    var _a7, _b, _c2, _d, _e4, _f, _g, _h, _i3, _j, _k;
+    const color = this.editor ? this.editor.color : this.browser.agentColor((_b = (_a7 = this.ownerToken) != null ? _a7 : [...this.sharedWith][0]) != null ? _b : null);
     if (color) this.contentEl.style.setProperty("--terminus-agent-color", color);
     else this.contentEl.style.removeProperty("--terminus-agent-color");
     this.contentEl.toggleClass("has-agent", this.hasAgent());
     const owner = this.state.ownerLabel;
     const shared = [...this.sharedWith].map((token) => this.browser.terminalName(token));
-    (_d = this.cursor) == null ? void 0 : _d.setName((_c2 = owner != null ? owner : shared[0]) != null ? _c2 : "Agent");
+    (_g = this.cursor) == null ? void 0 : _g.setName((_f = (_e4 = (_d = (_c2 = this.editor) == null ? void 0 : _c2.name) != null ? _d : owner) != null ? _e4 : shared[0]) != null ? _f : "Agent");
     if (this.iconEl) (0, import_obsidian26.setIcon)(this.iconEl, owner || shared.length ? "bot" : "globe");
-    (_e4 = this.ownerEl) == null ? void 0 : _e4.setText(owner ? `Driven by ${owner}` : shared.length ? `Shared with ${shared.join(", ")}` : "");
-    (_f = this.ownerEl) == null ? void 0 : _f.toggle(Boolean(owner || shared.length));
-    const url = (_g = this.state.url) != null ? _g : "";
+    (_h = this.ownerEl) == null ? void 0 : _h.setText(owner ? `Driven by ${owner}` : shared.length ? `Shared with ${shared.join(", ")}` : "");
+    (_i3 = this.ownerEl) == null ? void 0 : _i3.toggle(Boolean(owner || shared.length));
+    const url = (_j = this.state.url) != null ? _j : "";
     const shown = this.browser.displayUrl(url, this);
-    (_h = this.urlEl) == null ? void 0 : _h.setText(shown);
+    (_k = this.urlEl) == null ? void 0 : _k.setText(shown);
     if (this.urlEl) (0, import_obsidian26.setTooltip)(this.urlEl, this.registeredSiteId ? shown : url);
   }
 };
+function editLabel(target) {
+  var _a7;
+  const where = { above: " (above)", below: " (below)", left: " (to the left)", right: " (to the right)", hidden: " (out of sight)" };
+  const what = target.text ? `\u201C${target.text.length > 40 ? `${target.text.slice(0, 39)}\u2026` : target.text}\u201D` : prettySelector((_a7 = target.selector) != null ? _a7 : "") || "the page";
+  return what + (target.offscreen ? where[target.offscreen] : "");
+}
 
 // src/groups/TabVisibility.ts
 var HIDDEN_TAB = "terminus-hidden-tab";
@@ -30837,6 +31279,7 @@ var DEFAULT_SETTINGS = {
   cursorBlink: true,
   scrollbackLines: 1e3,
   autoThemeTerminal: true,
+  showBrowserCompanion: true,
   startupCommand: "",
   ribbonIcon: "square-terminal",
   wikiLinkInsertFormat: "wikilink",
@@ -32961,6 +33404,17 @@ var AgentBrowser = class {
     }).map((note) => note.id));
     else if (this.servedFile(view, url)) this.review.orphan(notes.filter((note) => !note.orphaned).map((note) => note.id), "deleted");
   }
+  /** Whether browsers show an agent's companion (the toolbar's toggle). */
+  get companionShown() {
+    return this.plugin.settings.showBrowserCompanion;
+  }
+  /** From any browser's toolbar: shows or hides the companion in all of
+   *  them, and remembers it. */
+  async setCompanionShown(shown) {
+    this.plugin.settings.showBrowserCompanion = shown;
+    for (const view of this.views()) view.renderCompanion();
+    await this.plugin.saveSettings();
+  }
   /** The current page's address and file, for moving notes onto it. */
   pageFor(view) {
     var _a7;
@@ -32973,6 +33427,56 @@ var AgentBrowser = class {
       sourcePath: this.sourceFor(view, url),
       pageTitle: view.getDisplayText()
     };
+  }
+  /**
+   * From a terminal's hooks: its Claude session is about to change a file
+   * (or, for a shell command, just has, before the page reloads with it).
+   * Every browser on screen showing a page built from that file sends the
+   * session's companion to the parts the change touches (see
+   * AgentBrowserView.agentEditing). A page whose files Terminus can't tell,
+   * such as a dev server's, is searched for any web file's edit, and shows
+   * it only when something on the page matches. Never throws: the edit
+   * goes ahead whatever happens here.
+   */
+  agentEditing(token, change) {
+    try {
+      if (!this.available() || !this.companionShown) return;
+      const bases = this.vaultBases();
+      const paths = this.pathVariants(change.filePath);
+      let hints = null;
+      for (const view of this.views()) {
+        if (!view.isShown()) continue;
+        const url = view.currentUrl();
+        if (!url || url === "about:blank") continue;
+        const source = this.sourceFor(view, url);
+        const known = source !== null && paths.some((path) => pageDependsOn(source, path, bases));
+        if (!known && (source !== null || !isWebSource(change.filePath))) continue;
+        hints != null ? hints : hints = editHints(change.filePath, change.oldText, change.newText);
+        if (!known && hints.length === 0) continue;
+        view.agentEditing({
+          token,
+          name: this.terminalName(token),
+          color: this.agentColor(token),
+          file: (0, import_terminus_node_bridge36.pathBasename)(change.filePath),
+          hints,
+          known
+        });
+      }
+    } catch (err) {
+      console.error("Terminus: couldn't show the agent's edit in the browser", err);
+    }
+  }
+  /** A path, and the same path through the vault's real folder or its
+   *  symlinked one, so a file is matched however it was named. */
+  pathVariants(path) {
+    const out = [path];
+    const base = this.plugin.getVaultBasePath();
+    const real = this.vaultRealBase;
+    if (!real || real === base) return out;
+    for (const [from, to] of [[base, real], [real, base]]) {
+      if (isUnderPath(path, from)) out.push((0, import_terminus_node_bridge36.pathJoin)(to, path.slice(from.replace(/[\\/]+$/, "").length + 1)));
+    }
+    return out;
   }
   vaultFileChanged(vaultPath) {
     const base = this.plugin.getVaultBasePath();

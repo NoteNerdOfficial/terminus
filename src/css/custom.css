@@ -4326,8 +4326,11 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   font-size: var(--font-ui-smaller);
 }
 
-/* The companion belongs to an agent: none in a browser only the user has. */
-.terminus-agent-browser:not(.has-agent) .terminus-agent-cursor {
+/* The companion belongs to an agent: none in a browser only the user has,
+   except while a Claude session is editing the page it shows, and none at
+   all once the user hides it from the toolbar. */
+.terminus-agent-browser:not(.has-agent):not(.is-agent-editing) .terminus-agent-cursor,
+.terminus-agent-browser.hides-companion .terminus-agent-cursor {
   display: none;
 }
 
@@ -5365,6 +5368,64 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   opacity: 1;
 }
 
+/* While a session edits the page (AgentBrowserView.agentEditing), a scan
+   line in its colour sweeps down it, like a flatbed scanner's lamp, with a
+   short tail of light behind. Over the page, never in its way; it stops
+   where it is and fades once the edits do, and pauses while hidden. */
+.terminus-agent-browser-scan {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 600ms ease-out, visibility 0s linear 600ms;
+}
+
+.is-agent-scanning:not(.hides-companion) .terminus-agent-browser-scan {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 250ms ease-out, visibility 0s;
+}
+
+/* The line rides this layer's bottom edge: -100% puts it at the top of the
+   page, 0 at the bottom. */
+.terminus-agent-browser-scan-sweep {
+  position: absolute;
+  inset: 0;
+  transform: translateY(-100%);
+  background: linear-gradient(
+    to bottom,
+    transparent 72%,
+    color-mix(in srgb, var(--terminus-agent-accent) 7%, transparent) 92%,
+    color-mix(in srgb, var(--terminus-agent-accent) 22%, transparent) 99.4%,
+    transparent 100%
+  );
+  animation: terminus-agent-scan 2600ms cubic-bezier(0.45, 0, 0.25, 1) infinite paused;
+}
+
+.terminus-agent-browser-scan-sweep::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--terminus-agent-accent);
+  box-shadow:
+    0 0 10px 1px var(--terminus-agent-accent),
+    0 0 34px 6px color-mix(in srgb, var(--terminus-agent-accent) 45%, transparent);
+}
+
+.is-agent-scanning:not(.hides-companion) .terminus-agent-browser-scan-sweep {
+  animation-play-state: running;
+}
+
+@keyframes terminus-agent-scan {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(0); }
+}
+
 .terminus-agent-browser-ripple {
   position: absolute;
   left: var(--terminus-cursor-x);
@@ -5381,6 +5442,7 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   from { transform: scale(0.6); opacity: 1; }
   to { transform: scale(3.4); opacity: 0; }
 }
+
 
 /* The agent's cursor (browser/agentCursor.ts), in pixel art: a pointer whose
    tip sits on the point it acted at, a companion in the agent's colour that
@@ -5628,10 +5690,11 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   left: 60px;
   top: 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   /* Sized by its text: inside the zero-size cursor it would otherwise shrink to nothing. */
   width: max-content;
-  max-width: 320px;
+  max-width: min(320px, var(--terminus-bubble-room, 320px));
   padding: 6px 11px 7px;
   border: 1px solid var(--background-modifier-border);
   border-radius: 12px 12px 12px 4px;
@@ -5800,6 +5863,17 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   .terminus-agent-cursor-bubble.is-new,
   .terminus-agent-browser-ripple {
     animation: none;
+  }
+
+  /* No travelling light: a still wash of the agent's colour at the top. */
+  .terminus-agent-browser-scan-sweep {
+    animation: none;
+    transform: none;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--terminus-agent-accent) 10%, transparent), transparent 35%);
+  }
+
+  .terminus-agent-browser-scan-sweep::after {
+    display: none;
   }
 
   .terminus-agent-cursor .buddy-frame-1,

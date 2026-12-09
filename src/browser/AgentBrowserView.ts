@@ -2,6 +2,8 @@ import { ItemView, Notice, Platform, Scope, setIcon, setTooltip, type Modifier, 
 import { guestPageForWebContentsId, webContentsIdOf, type GuestPage } from "terminus-node-bridge";
 import { AgentCursor, type Expression } from "./agentCursor";
 import { BrowserDriver, type BrowserActivity } from "./BrowserDriver";
+import { prettySelector, type EditHints } from "./editTargets";
+import type { EditTarget } from "./pinPlace";
 import { isAllowedBrowserUrl } from "./policy";
 import type { AgentBrowser } from "./AgentBrowser";
 import { ReviewLayer } from "./ReviewLayer";
@@ -26,6 +28,38 @@ const SOURCE_SETTLE_MS = 400;
 const NOTE_SETTLE_MS = 1500;
 /** While the user is writing a comment, a reload would lose it: wait. */
 const COMPOSING_RETRY_MS = 1000;
+/** How long the companion stays at each part of the page an edit changes
+ *  before going on to the next: its glide, and a beat to see it there. */
+const EDIT_STOP_MS = 900;
+/** How long a session's companion stays on a page it was editing, once its
+ *  edits stop, in a browser no agent has otherwise. */
+const EDIT_LINGER_MS = 5000;
+/** How long the scan line keeps sweeping after the last edit is shown. */
+const SCAN_AFTER_MS = 2500;
+/** Edits come in bursts faster than they can be shown: the oldest stops
+ *  beyond this many are skipped, so the companion keeps up. */
+const MAX_EDIT_STOPS = 6;
+
+/** A Claude session about to change a file the page is built from (see
+ *  AgentBrowser.agentEditing). */
+export interface AgentEdit {
+  /** Its terminal (hook token). */
+  token: string;
+  name: string;
+  color: string | null;
+  /** The file's name, for when nothing on the page can be pointed at. */
+  file: string;
+  /** One per changed part of the file (see editTargets.ts). */
+  hints: EditHints[];
+  /** Whether the file is known to be the page's or one it loads, rather
+   *  than any web file a session edited while this page was showing: only
+   *  then is the edit shown without anything on the page to point at. */
+  known: boolean;
+}
+
+interface EditStop extends Omit<AgentEdit, "hints"> {
+  hints: EditHints | null;
+}
 
 export interface AgentBrowserViewState {
   url?: string;
@@ -98,6 +132,13 @@ export class AgentBrowserView extends ItemView {
   private offReview: (() => void) | null = null;
   private cursor: AgentCursor | null = null;
   private actingTimer = 0;
+  /** The session whose edits the companion is showing, in a browser it
+   *  may not otherwise have: its name and colour while it's there. */
+  private editor: { token: string; name: string; color: string | null } | null = null;
+  private editStops: EditStop[] = [];
+  private showingEdits = false;
+  private editorTimer = 0;
+  private scanTimer = 0;
   private sourceTimer = 0;
   /** Vault files changed since the page was last brought up to date. */
   private readonly changedFiles = new Set<string>();
@@ -107,6 +148,7 @@ export class AgentBrowserView extends ItemView {
   /** Whether the page's files changed since it last loaded. */
   private stale = false;
   private reloadButton: HTMLElement | null = null;
+  private companionButton: HTMLElement | null = null;
   private liveReloadButton: HTMLElement | null = null;
   /** A reload in progress, and whether another was asked for meanwhile. */
   private reloading: Promise<void> | null = null;
@@ -213,11 +255,14 @@ export class AgentBrowserView extends ItemView {
     this.reviewButton.addEventListener("click", () => void this.review?.togglePicking());
     this.notesButton = this.barButton(bar, "messages-square", "Comments", () => this.review?.toggleTray());
     this.notesButton.addClass("terminus-agent-browser-notes");
+    this.companionButton = this.barButton(bar, "bot", "Agent's companion", () => void this.browser.setCompanionShown(!this.browser.companionShown));
+    this.companionButton.addClass("terminus-agent-browser-companion");
     this.liveReloadButton = this.barButton(bar, "refresh-cw", "Live reload", () => this.toggleLiveReload());
     this.liveReloadButton.addClass("terminus-agent-browser-live-reload");
     this.reloadButton = this.barButton(bar, "rotate-cw", "Reload", () => void this.reloadReporting());
     this.reloadButton.addClass("terminus-agent-browser-reload");
     this.renderReloadButtons();
+    this.renderCompanion();
     this.noticeEl = contentEl.createDiv({ cls: "terminus-agent-browser-notice" });
     this.noticeEl.hide();
 
@@ -252,6 +297,8 @@ export class AgentBrowserView extends ItemView {
     webview.addEventListener("did-fail-load", (e) => this.onFailLoad(e as FailLoadEvent));
     this.webview = webview;
 
+    // While a session's edits come in, a scan line sweeps down the page.
+    stage.createDiv({ cls: "terminus-agent-browser-scan" }).createDiv({ cls: "terminus-agent-browser-scan-sweep" });
     stage.createDiv({ cls: "terminus-agent-browser-edge" });
     this.driver.onActivity = (activity) => this.showActivity(activity);
     this.driver.onConsoleError = (message) => this.express("alarm", { doing: "Console error:", target: message });
@@ -320,6 +367,9 @@ export class AgentBrowserView extends ItemView {
     this.offReview = null;
     window.clearTimeout(this.actingTimer);
     window.clearTimeout(this.sourceTimer);
+    window.clearTimeout(this.editorTimer);
+    window.clearTimeout(this.scanTimer);
+    this.editStops = [];
     this.cursor?.dispose();
     this.driver.onActivity = null;
     this.driver.onConsoleError = null;
@@ -471,6 +521,29 @@ export class AgentBrowserView extends ItemView {
     if (this.liveReload && this.stale) void this.reloadReporting();
   }
 
+  /** Shows or hides the agent's companion, as the toolbar toggle has it
+   *  for every browser (see AgentBrowser.setCompanionShown). */
+  renderCompanion(): void {
+    const shown = this.browser.companionShown;
+    this.contentEl.toggleClass("hides-companion", !shown);
+    if (!shown) {
+      this.editStops = [];
+      window.clearTimeout(this.scanTimer);
+      this.contentEl.removeClass("is-agent-scanning");
+    }
+    const button = this.companionButton;
+    if (!button) return;
+    setIcon(button, shown ? "bot" : "bot-off");
+    // Highlighted when off, the state to notice, as Live reload is.
+    button.toggleClass("is-active", !shown);
+    button.setAttr("aria-pressed", String(shown));
+    const label = shown
+      ? "Agent's companion is shown: it acts out what an agent does here, goes where it's editing, and a scan line sweeps the page while it edits. Click to hide them"
+      : "Agent's companion is hidden. Click to show it acting out what an agent does, where it's editing, and the scan line while it edits";
+    button.setAttr("aria-label", label);
+    setTooltip(button, label);
+  }
+
   private renderReloadButtons(): void {
     const live = this.liveReload;
     if (this.liveReloadButton) {
@@ -578,8 +651,9 @@ export class AgentBrowserView extends ItemView {
 
   /** A face from the agent's companion for a moment that matters (see AgentCursor). */
   express(expression: Expression, say?: { doing: string; target: string }): void {
-    // The companion is the agent's: a browser no agent has is the user's alone.
-    if (!this.hasAgent()) return;
+    // The companion is the agent's: a browser no agent has is the user's
+    // alone, but for a session editing its page.
+    if (!this.hasAgent() && !this.editor) return;
     this.cursor?.express(expression, say);
   }
 
@@ -591,6 +665,10 @@ export class AgentBrowserView extends ItemView {
    *  cursor acting it out (see AgentCursor). */
   private showActivity(activity: BrowserActivity): void {
     if (!this.hasAgent()) return;
+    this.act(activity);
+  }
+
+  private act(activity: BrowserActivity): void {
     const { contentEl } = this;
     contentEl.addClass("is-agent-acting");
     window.clearTimeout(this.actingTimer);
@@ -599,6 +677,76 @@ export class AgentBrowserView extends ItemView {
       this.cursor?.rest();
     }, ACTING_MS);
     this.cursor?.show(activity);
+  }
+
+  /**
+   * From AgentBrowser: a Claude session is about to change a file this page
+   * is built from. Its companion goes to each part of the page the edit
+   * changes in turn and says what it is, Pen-style, before the page
+   * reloads with the change. Nothing, with the companion hidden. Any session's, the user's own browser
+   * included: the companion is shown in its name and colour while it works.
+   */
+  agentEditing(edit: AgentEdit): void {
+    if (!this.cursor || !this.browser.companionShown) return;
+    const stops: EditStop[] = edit.hints.length ? edit.hints.map((hints) => ({ ...edit, hints })) : [{ ...edit, hints: null }];
+    this.editStops.push(...stops);
+    if (this.editStops.length > MAX_EDIT_STOPS) this.editStops.splice(0, this.editStops.length - MAX_EDIT_STOPS);
+    if (!this.showingEdits) void this.showEdits();
+  }
+
+  private async showEdits(): Promise<void> {
+    this.showingEdits = true;
+    try {
+      for (let stop = this.editStops.shift(); stop; stop = this.editStops.shift()) {
+        const shown = await this.showEdit(stop).catch((err: unknown) => {
+          console.error("Terminus: couldn't show the agent's edit", err);
+          return false;
+        });
+        if (shown) await new Promise((resolve) => window.setTimeout(resolve, EDIT_STOP_MS));
+      }
+    } finally {
+      this.showingEdits = false;
+    }
+  }
+
+  /** One stop: where it goes, in order of how sure it is. Returns whether
+   *  anything was shown. */
+  private async showEdit(stop: EditStop): Promise<boolean> {
+    if (!this.cursor || !this.isShown()) return false;
+    const hints = stop.hints ? [stop.hints] : [];
+    // The comment the user left on what's being edited...
+    let pin = this.review?.pinForEdit(stop.token, hints, false) ?? null;
+    // ...else what the edit names on the page...
+    const found: EditTarget | null = pin || !stop.hints ? null : await this.driver.findEditTarget(stop.hints);
+    // ...else, for the page's own file, the one comment the session is on.
+    if (!pin && !found && stop.known) pin = this.review?.pinForEdit(stop.token, hints, true) ?? null;
+    if (!pin && !found && !stop.known) return false;
+
+    this.startEditing(stop);
+    if (pin) {
+      this.act({ verb: "Editing", target: `comment ${pin.id.slice(1)}`, point: { x: pin.x, y: pin.y } });
+    } else if (found) {
+      this.act({ verb: "Editing", target: editLabel(found), point: { x: found.x, y: found.y } });
+    } else {
+      this.act({ verb: "Editing", target: stop.file });
+    }
+    return true;
+  }
+
+  /** Shows the session that's editing as the companion's, for a while. */
+  private startEditing(stop: EditStop): void {
+    const changed = this.editor?.token !== stop.token;
+    this.editor = { token: stop.token, name: stop.name, color: stop.color };
+    this.contentEl.addClass("is-agent-editing", "is-agent-scanning");
+    if (changed) this.renderStrip();
+    window.clearTimeout(this.scanTimer);
+    this.scanTimer = window.setTimeout(() => this.contentEl.removeClass("is-agent-scanning"), EDIT_STOP_MS + SCAN_AFTER_MS);
+    window.clearTimeout(this.editorTimer);
+    this.editorTimer = window.setTimeout(() => {
+      this.editor = null;
+      this.contentEl.removeClass("is-agent-editing");
+      this.renderStrip();
+    }, ACTING_MS + EDIT_LINGER_MS);
   }
 
   private showNotice(text: string): void {
@@ -612,13 +760,13 @@ export class AgentBrowserView extends ItemView {
   }
 
   private renderStrip(): void {
-    const color = this.browser.agentColor(this.ownerToken ?? [...this.sharedWith][0] ?? null);
+    const color = this.editor ? this.editor.color : this.browser.agentColor(this.ownerToken ?? [...this.sharedWith][0] ?? null);
     if (color) this.contentEl.style.setProperty("--terminus-agent-color", color);
     else this.contentEl.style.removeProperty("--terminus-agent-color");
     this.contentEl.toggleClass("has-agent", this.hasAgent());
     const owner = this.state.ownerLabel;
     const shared = [...this.sharedWith].map((token) => this.browser.terminalName(token));
-    this.cursor?.setName(owner ?? shared[0] ?? "Agent");
+    this.cursor?.setName(this.editor?.name ?? owner ?? shared[0] ?? "Agent");
     if (this.iconEl) setIcon(this.iconEl, owner || shared.length ? "bot" : "globe");
     // Only said when there's someone to name: a browser of the user's own needs no label.
     this.ownerEl?.setText(owner ? `Driven by ${owner}` : shared.length ? `Shared with ${shared.join(", ")}` : "");
@@ -629,3 +777,11 @@ export class AgentBrowserView extends ItemView {
     if (this.urlEl) setTooltip(this.urlEl, this.registeredSiteId ? shown : url);
   }
 }
+
+/** What the bubble calls the part of the page an edit changes. */
+function editLabel(target: EditTarget): string {
+  const where = { above: " (above)", below: " (below)", left: " (to the left)", right: " (to the right)", hidden: " (out of sight)" };
+  const what = target.text ? `“${target.text.length > 40 ? `${target.text.slice(0, 39)}…` : target.text}”` : prettySelector(target.selector ?? "") || "the page";
+  return what + (target.offscreen ? where[target.offscreen] : "");
+}
+

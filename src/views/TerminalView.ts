@@ -1696,6 +1696,9 @@ export class TerminalView extends ItemView {
     if (live) {
       this.noteActivity(diff.filePath);
       this.plugin.agentSessionStore.fileEdited(this.token, diff.filePath, sessionIdentity(payload), payload.prompt_id);
+      // A page in the Terminus browser built from this file shows the
+      // session's companion at the part being changed.
+      this.plugin.agentBrowser.agentEditing(this.token, diff);
     }
     // Accounted for by a hook, so the shell-change check must not report it
     // (see checkShellChanges). Tracked even with that check off: the setting

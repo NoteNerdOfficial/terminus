@@ -3,7 +3,9 @@ import { parseKey } from "./keys";
 import { SHORTCUT_BINDING, shortcutFromBinding, shortcutScript, type BrowserShortcut } from "./shortcuts";
 import { formatSnapshot, parseAxTree, type Snapshot } from "./snapshot";
 import type { Fingerprint, PickedElement } from "./review";
+import type { EditHints } from "./editTargets";
 import {
+  FIND_EDIT_TARGET,
   FINGERPRINTS_FOR,
   GO_TO_PIN,
   PINS_FOR,
@@ -11,9 +13,11 @@ import {
   REPLAY_STEP,
   SHOWN_AT,
   TAP_RECORDER,
+  isEditTarget,
   isGoResult,
   isPinPlace,
   isPinState,
+  type EditTarget,
   type GoResult,
   type PinPlace,
   type PinQuery,
@@ -504,6 +508,17 @@ export class BrowserDriver {
     const value = await this.evaluate(`(${PINS_FOR})(${JSON.stringify(queries)})`);
     if (!Array.isArray(value)) throw new DriverError("page_error", "The page didn't answer");
     return queries.map((_, i): PinState => (isPinState(value[i]) ? value[i] : { state: "missing", why: "rewritten" }));
+  }
+
+  /**
+   * Where on the page an agent's edit lands (see FIND_EDIT_TARGET), or null
+   * when nothing there matches. Reads only; never reported as the agent's
+   * activity, and never throws: the edit goes ahead either way.
+   */
+  async findEditTarget(hints: EditHints): Promise<EditTarget | null> {
+    if (!this.page || this.page.isDestroyed()) return null;
+    const value = await this.evaluate(`(${FIND_EDIT_TARGET})(${JSON.stringify(hints)})`).catch(() => null);
+    return isEditTarget(value) ? value : null;
   }
 
   async fingerprintsFor(queries: PinQuery[]): Promise<(Fingerprint | null)[]> {
