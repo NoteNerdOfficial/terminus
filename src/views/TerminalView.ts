@@ -55,6 +55,7 @@ import { isSessionId, resumeCommand } from "../groups/forkSession";
 import { isOpenGroup } from "../state/GroupStore";
 import { savedDepth } from "../agentApi/policy";
 import { sessionStartContext } from "../agentApi/skill";
+import { HOOK_SETTINGS_FILE } from "../hooks/hookSpecs";
 import { titleFromBranch, titleFromClaude, titleFromCommand, titleFromPrompt } from "../groups/groupNaming";
 import { errorMessage } from "../util/errors";
 import type TerminusPlugin from "../main";
@@ -1444,6 +1445,10 @@ export class TerminalView extends ItemView {
         TERMINUS_CLI: pathJoin(resourcesDir, "terminus"),
         TERMINUS_PYTHON: pythonBin,
         TERMINUS_TERMINAL_ID: this.publicId,
+        // Our hooks as a settings file, which the shell integration's
+        // `claude` wrapper passes with --settings, so a Claude started in a
+        // folder outside the vault reports to this terminal too.
+        TERMINUS_HOOK_SETTINGS: pathJoin(this.plugin.getPluginDir(), HOOK_SETTINGS_FILE),
         ...getShellIntegrationEnv(shell, resourcesDir),
       },
     });

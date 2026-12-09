@@ -1250,10 +1250,8 @@ function quoteLegacyCommands(hooks, paths) {
   return changed;
 }
 
-// src/hooks/provisionSettings.ts
-function isClaudeSettingsFile(value) {
-  return typeof value === "object" && value !== null;
-}
+// src/hooks/hookSpecs.ts
+var HOOK_SETTINGS_FILE = "claude-settings.json";
 var MULTI_AGENT_ONLY_EVENTS = ["SessionEnd", "StopFailure"];
 var SHARED_SESSION_EVENTS = ["SessionStart", "UserPromptSubmit"];
 var SUBAGENT_EVENTS2 = ["SubagentStart", "SubagentStop"];
@@ -1264,6 +1262,44 @@ var DEFAULT_TIMEOUT_SECONDS = 15;
 var TURN_END_TIMEOUT_SECONDS = 10;
 var NOTIFICATION_TIMEOUT_SECONDS = 5;
 var SESSION_EVENT_TIMEOUT_SECONDS = 5;
+function terminusHooks(paths, options) {
+  const multiAgent = options.experience === "multi-agent";
+  const trackSubagents = multiAgent && options.trackSubagents;
+  const bridge = hookCommand(paths.hookBridge);
+  const session = { command: hookCommand(paths.sessionEvent), timeout: SESSION_EVENT_TIMEOUT_SECONDS };
+  return [
+    { event: "PreToolUse", matcher: MATCHER, command: bridge, timeout: DEFAULT_TIMEOUT_SECONDS, wanted: true },
+    { event: "Stop", command: hookCommand(paths.turnEnd), timeout: TURN_END_TIMEOUT_SECONDS, wanted: true },
+    { event: "Notification", command: hookCommand(paths.notification), timeout: NOTIFICATION_TIMEOUT_SECONDS, wanted: true },
+    // Both experiences: Classic's Pending Changes and the Multi-agent inbox
+    // are fed by the same store, so a shell write belongs in both.
+    { event: "PreToolUse", matcher: BASH_MATCHER, command: bridge, timeout: DEFAULT_TIMEOUT_SECONDS, distinctMatcher: true, wanted: true },
+    { event: "PostToolUse", matcher: BASH_MATCHER, command: bridge, timeout: DEFAULT_TIMEOUT_SECONDS, distinctMatcher: true, wanted: true },
+    ...MULTI_AGENT_ONLY_EVENTS.map((event) => ({ event, ...session, wanted: multiAgent })),
+    ...SHARED_SESSION_EVENTS.map((event) => ({ event, ...session, wanted: true })),
+    ...SUBAGENT_EVENTS2.map((event) => ({ event, ...session, wanted: trackSubagents })),
+    // The same command path under PreToolUse is only ever this entry, so
+    // ensureHook/removeHook's command match finds it beside hook-bridge.sh's.
+    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, wanted: trackSubagents }
+  ];
+}
+function hookSettingsFile(specs) {
+  var _a7, _b;
+  const hooks = {};
+  for (const spec of specs) {
+    if (!spec.wanted) continue;
+    ((_b = hooks[_a7 = spec.event]) != null ? _b : hooks[_a7] = []).push({
+      ...spec.matcher === void 0 ? {} : { matcher: spec.matcher },
+      hooks: [{ type: "command", command: spec.command, timeout: spec.timeout }]
+    });
+  }
+  return { hooks };
+}
+
+// src/hooks/provisionSettings.ts
+function isClaudeSettingsFile(value) {
+  return typeof value === "object" && value !== null;
+}
 var GITIGNORE_LINE = ".claude/settings.local.json";
 function getVaultBasePath(app) {
   const adapter = app.vault.adapter;
@@ -1272,9 +1308,11 @@ function getVaultBasePath(app) {
   }
   return adapter.getBasePath();
 }
+function pluginPath(app, manifest, ...parts) {
+  return (0, import_terminus_node_bridge2.pathJoin)(getVaultBasePath(app), app.vault.configDir, "plugins", manifest.id, ...parts);
+}
 function resourcePath(app, manifest, fileName) {
-  const basePath = getVaultBasePath(app);
-  return (0, import_terminus_node_bridge2.pathJoin)(basePath, app.vault.configDir, "plugins", manifest.id, "resources", fileName);
+  return pluginPath(app, manifest, "resources", fileName);
 }
 function getHookBridgePath(app, manifest) {
   return resourcePath(app, manifest, "hook-bridge.sh");
@@ -1288,10 +1326,23 @@ function getNotificationBridgePath(app, manifest) {
 function getSessionEventBridgePath(app, manifest) {
   return resourcePath(app, manifest, "session-event-bridge.sh");
 }
+function bridgePaths(app, manifest) {
+  return {
+    hookBridge: getHookBridgePath(app, manifest),
+    turnEnd: getTurnEndBridgePath(app, manifest),
+    notification: getNotificationBridgePath(app, manifest),
+    sessionEvent: getSessionEventBridgePath(app, manifest)
+  };
+}
 async function provisionClaudeSettings(app, manifest, options) {
   var _a7;
-  const multiAgent = options.experience === "multi-agent";
-  const trackSubagents = multiAgent && options.trackSubagents;
+  const paths = bridgePaths(app, manifest);
+  const specs = terminusHooks(paths, options);
+  const hookSettingsPath = pluginPath(app, manifest, HOOK_SETTINGS_FILE);
+  const hookSettings = JSON.stringify(hookSettingsFile(specs), null, 2) + "\n";
+  if (await (0, import_terminus_node_bridge2.readTextFileIfExists)(hookSettingsPath) !== hookSettings) {
+    await (0, import_terminus_node_bridge2.writeTextFile)(hookSettingsPath, hookSettings);
+  }
   const basePath = getVaultBasePath(app);
   const claudeDir = (0, import_terminus_node_bridge2.pathJoin)(basePath, ".claude");
   const settingsPath = (0, import_terminus_node_bridge2.pathJoin)(claudeDir, "settings.local.json");
@@ -1303,56 +1354,12 @@ async function provisionClaudeSettings(app, manifest, options) {
     if (isClaudeSettingsFile(parsed)) settings = parsed;
   }
   const hooks = (_a7 = settings.hooks) != null ? _a7 : settings.hooks = {};
-  const quotedLegacy = quoteLegacyCommands(hooks, [
-    getHookBridgePath(app, manifest),
-    getTurnEndBridgePath(app, manifest),
-    getNotificationBridgePath(app, manifest),
-    getSessionEventBridgePath(app, manifest)
-  ]);
-  const preToolUseChanged = ensureHook(hooks, "PreToolUse", {
-    matcher: MATCHER,
-    command: hookCommand(getHookBridgePath(app, manifest)),
-    timeout: DEFAULT_TIMEOUT_SECONDS
-  });
-  const stopChanged = ensureHook(hooks, "Stop", {
-    command: hookCommand(getTurnEndBridgePath(app, manifest)),
-    timeout: TURN_END_TIMEOUT_SECONDS
-  });
-  const notificationChanged = ensureHook(hooks, "Notification", {
-    command: hookCommand(getNotificationBridgePath(app, manifest)),
-    timeout: NOTIFICATION_TIMEOUT_SECONDS
-  });
-  const bridge = hookCommand(getHookBridgePath(app, manifest));
-  const bashPreChanged = ensureHook(hooks, "PreToolUse", {
-    matcher: BASH_MATCHER,
-    command: bridge,
-    timeout: DEFAULT_TIMEOUT_SECONDS,
-    distinctMatcher: true
-  });
-  const bashPostChanged = ensureHook(hooks, "PostToolUse", {
-    matcher: BASH_MATCHER,
-    command: bridge,
-    timeout: DEFAULT_TIMEOUT_SECONDS,
-    distinctMatcher: true
-  });
-  const sessionEventBridge = hookCommand(getSessionEventBridgePath(app, manifest));
-  const sessionHook = { command: sessionEventBridge, timeout: SESSION_EVENT_TIMEOUT_SECONDS };
-  let sessionHooksChanged = false;
-  for (const event of MULTI_AGENT_ONLY_EVENTS) {
-    const changed = multiAgent ? ensureHook(hooks, event, sessionHook) : removeHook(hooks, event, sessionEventBridge);
-    sessionHooksChanged || (sessionHooksChanged = changed);
+  let changed = quoteLegacyCommands(hooks, [paths.hookBridge, paths.turnEnd, paths.notification, paths.sessionEvent]);
+  for (const spec of specs) {
+    const specChanged = spec.wanted ? ensureHook(hooks, spec.event, spec) : removeHook(hooks, spec.event, spec.command);
+    changed || (changed = specChanged);
   }
-  for (const event of SHARED_SESSION_EVENTS) {
-    const changed = ensureHook(hooks, event, sessionHook);
-    sessionHooksChanged || (sessionHooksChanged = changed);
-  }
-  for (const event of SUBAGENT_EVENTS2) {
-    const changed = trackSubagents ? ensureHook(hooks, event, sessionHook) : removeHook(hooks, event, sessionEventBridge);
-    sessionHooksChanged || (sessionHooksChanged = changed);
-  }
-  const agentToolChanged = trackSubagents ? ensureHook(hooks, "PreToolUse", { ...sessionHook, matcher: AGENT_MATCHER }) : removeHook(hooks, "PreToolUse", sessionEventBridge);
-  sessionHooksChanged || (sessionHooksChanged = agentToolChanged);
-  if (quotedLegacy || preToolUseChanged || stopChanged || notificationChanged || sessionHooksChanged || bashPreChanged || bashPostChanged) {
+  if (changed) {
     await (0, import_terminus_node_bridge2.writeTextFile)(settingsPath, JSON.stringify(settings, null, 2) + "\n");
   }
   await ensureGitignoreEntry(basePath);
@@ -2131,6 +2138,39 @@ if autoload -Uz add-zsh-hook 2>/dev/null; then
   add-zsh-hook precmd __rt_precmd
   add-zsh-hook preexec __rt_preexec
 fi
+
+# Claude in any folder. Terminus's hooks live in the vault's
+# .claude/settings.local.json, which Claude only reads when it's started in
+# the vault: a terminal left in a project folder never told Terminus a turn
+# had ended or needed an answer. The same hooks are also in a settings file
+# (TERMINUS_HOOK_SETTINGS), and \`claude\` here passes it with --settings, so
+# they run wherever Claude starts. Claude Code runs a hook found in both
+# places once.
+#
+# Set up at the first prompt rather than now: .zshrc hasn't run yet, and it
+# may define its own \`claude\` alias (the local installer's, say), which
+# then gets --settings added to it instead. A \`claude\` function of the
+# user's own is left alone. \`function claude\` rather than \`claude()\`, so an
+# alias of that name can't be expanded into the definition.
+__rt_wrap_claude() {
+  add-zsh-hook -d precmd __rt_wrap_claude
+  [[ -n "\${TERMINUS_HOOK_SETTINGS:-}" && -f "$TERMINUS_HOOK_SETTINGS" ]] || return 0
+  if (( \${+aliases[claude]} )); then
+    aliases[claude]="\${aliases[claude]} --settings \${(q)TERMINUS_HOOK_SETTINGS}"
+  elif (( ! \${+functions[claude]} )); then
+    function claude {
+      if [[ -f "\${TERMINUS_HOOK_SETTINGS:-}" ]]; then
+        command claude --settings "$TERMINUS_HOOK_SETTINGS" "$@"
+      else
+        command claude "$@"
+      fi
+    }
+  fi
+}
+
+if (( \${+functions[add-zsh-hook]} )); then
+  add-zsh-hook precmd __rt_wrap_claude
+fi
 `, executable: false },
   { relativePath: "shell-integration/bash/.bash_profile", content: `# Terminus shell integration (bash).
 #
@@ -2201,6 +2241,39 @@ __rt_precmd() {
   __rt_preexec_armed=1
 }
 PROMPT_COMMAND="__rt_precmd\${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+
+# Claude in any folder. Terminus's hooks live in the vault's
+# .claude/settings.local.json, which Claude only reads when it's started in
+# the vault: a terminal left in a project folder never told Terminus a turn
+# had ended or needed an answer. The same hooks are also in a settings file
+# (TERMINUS_HOOK_SETTINGS), and \`claude\` here passes it with --settings, so
+# they run wherever Claude starts. Claude Code runs a hook found in both
+# places once.
+#
+# The user's profile (and the .bashrc it sources) has already run above, so
+# a \`claude\` alias of theirs gets --settings added to it; a \`claude\`
+# function of theirs is left alone. bash 3.2 (macOS's) has no
+# BASH_ALIASES, so the alias is read back from \`alias claude\`, whose output
+# is already shell-quoted. \`function claude\` rather than \`claude()\`, so the
+# alias can't be expanded into the definition.
+__rt_wrap_claude() {
+  [[ -n "\${TERMINUS_HOOK_SETTINGS:-}" && -f "$TERMINUS_HOOK_SETTINGS" ]] || return 0
+  local current
+  if current="$(alias claude 2>/dev/null)"; then
+    eval "current=\${current#alias claude=}"
+    alias claude="$current --settings $(printf '%q' "$TERMINUS_HOOK_SETTINGS")"
+  elif ! declare -F claude >/dev/null; then
+    function claude {
+      if [[ -f "\${TERMINUS_HOOK_SETTINGS:-}" ]]; then
+        command claude --settings "$TERMINUS_HOOK_SETTINGS" "$@"
+      else
+        command claude "$@"
+      fi
+    }
+  fi
+}
+__rt_wrap_claude
+unset -f __rt_wrap_claude
 `, executable: false }
 ];
 
@@ -19039,6 +19112,10 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
         TERMINUS_CLI: (0, import_terminus_node_bridge17.pathJoin)(resourcesDir, "terminus"),
         TERMINUS_PYTHON: pythonBin,
         TERMINUS_TERMINAL_ID: this.publicId,
+        // Our hooks as a settings file, which the shell integration's
+        // `claude` wrapper passes with --settings, so a Claude started in a
+        // folder outside the vault reports to this terminal too.
+        TERMINUS_HOOK_SETTINGS: (0, import_terminus_node_bridge17.pathJoin)(this.plugin.getPluginDir(), HOOK_SETTINGS_FILE),
         ...getShellIntegrationEnv(shell2, resourcesDir)
       }
     });

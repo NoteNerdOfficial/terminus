@@ -53,3 +53,36 @@ if autoload -Uz add-zsh-hook 2>/dev/null; then
   add-zsh-hook precmd __rt_precmd
   add-zsh-hook preexec __rt_preexec
 fi
+
+# Claude in any folder. Terminus's hooks live in the vault's
+# .claude/settings.local.json, which Claude only reads when it's started in
+# the vault: a terminal left in a project folder never told Terminus a turn
+# had ended or needed an answer. The same hooks are also in a settings file
+# (TERMINUS_HOOK_SETTINGS), and `claude` here passes it with --settings, so
+# they run wherever Claude starts. Claude Code runs a hook found in both
+# places once.
+#
+# Set up at the first prompt rather than now: .zshrc hasn't run yet, and it
+# may define its own `claude` alias (the local installer's, say), which
+# then gets --settings added to it instead. A `claude` function of the
+# user's own is left alone. `function claude` rather than `claude()`, so an
+# alias of that name can't be expanded into the definition.
+__rt_wrap_claude() {
+  add-zsh-hook -d precmd __rt_wrap_claude
+  [[ -n "${TERMINUS_HOOK_SETTINGS:-}" && -f "$TERMINUS_HOOK_SETTINGS" ]] || return 0
+  if (( ${+aliases[claude]} )); then
+    aliases[claude]="${aliases[claude]} --settings ${(q)TERMINUS_HOOK_SETTINGS}"
+  elif (( ! ${+functions[claude]} )); then
+    function claude {
+      if [[ -f "${TERMINUS_HOOK_SETTINGS:-}" ]]; then
+        command claude --settings "$TERMINUS_HOOK_SETTINGS" "$@"
+      else
+        command claude "$@"
+      fi
+    }
+  fi
+}
+
+if (( ${+functions[add-zsh-hook]} )); then
+  add-zsh-hook precmd __rt_wrap_claude
+fi

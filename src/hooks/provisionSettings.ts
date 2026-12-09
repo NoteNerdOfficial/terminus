@@ -1,19 +1,7 @@
 import { App, FileSystemAdapter, PluginManifest } from "obsidian";
 import { appendTextFile, makeDirRecursive, pathJoin, readTextFileIfExists, writeTextFile } from "terminus-node-bridge";
-import type { Experience } from "../settings";
-import { hookCommand, quoteLegacyCommands } from "./hookCommand";
-
-interface HookCommandEntry {
-  type: "command";
-  command: string;
-  timeout?: number;
-}
-
-interface HookMatcherEntry {
-  /** Absent for events that don't run per-tool, e.g. Stop. */
-  matcher?: string;
-  hooks: HookCommandEntry[];
-}
+import { quoteLegacyCommands } from "./hookCommand";
+import { HOOK_SETTINGS_FILE, hookSettingsFile, terminusHooks, type BridgePaths, type HookEvent, type HookMatcherEntry, type HookOptions } from "./hookSpecs";
 
 interface ClaudeSettingsFile {
   hooks?: Partial<Record<HookEvent, HookMatcherEntry[]>> & { [key: string]: unknown };
@@ -24,69 +12,6 @@ function isClaudeSettingsFile(value: unknown): value is ClaudeSettingsFile {
   return typeof value === "object" && value !== null;
 }
 
-type HookEvent =
-  | "PreToolUse"
-  | "PostToolUse"
-  | "Stop"
-  | "Notification"
-  | "SessionStart"
-  | "SessionEnd"
-  | "UserPromptSubmit"
-  | "StopFailure"
-  | "SubagentStart"
-  | "SubagentStop";
-
-/** Hooks only the Multi-agent experience installs, all through the one
- *  session-event bridge. Switching back to Classic removes them again, so a
- *  Classic vault's settings file keeps only the shared set below. */
-const MULTI_AGENT_ONLY_EVENTS: HookEvent[] = ["SessionEnd", "StopFailure"];
-
-/** Also on the session-event bridge, but installed in both experiences,
- *  because indirect-write detection runs in both and needs both signals:
- *
- *  UserPromptSubmit says "a turn is beginning", which is when the git
- *  baseline is taken. Without it the first turn of a session has nothing to
- *  compare against, and later turns measure from the previous turn's end --
- *  which would credit Claude with whatever the user changed in between.
- *
- *  SessionStart says "a new Claude session", a /clear included, which is
- *  what resets the per-session tracking (see TerminalView.onSessionEvent).
- *  Without it in Classic, a file accounted for before a /clear stayed
- *  accounted for after one, so an indirect write to it went unreported. */
-const SHARED_SESSION_EVENTS: HookEvent[] = ["SessionStart", "UserPromptSubmit"];
-
-/** Subagent tracking's hooks, also on the session-event bridge: installed
- *  only in Multi-agent with "Track subagents" on. */
-const SUBAGENT_EVENTS: HookEvent[] = ["SubagentStart", "SubagentStop"];
-
-const MATCHER = "Edit|Write|NotebookEdit";
-/** Bash, on both PreToolUse and PostToolUse. Claude writes a note with
- *  `cat > note.md <<'EOF'` as readily as with the Write tool, and with only
- *  the three file tools matched that whole class of change reached no
- *  review panel at all. A command's effect isn't in its payload, so it
- *  takes the pair: pre snapshots the files it looks like it will write,
- *  post records what actually changed (see TerminalView.onShellCommand).
- *  Its own matcher group rather than a widening of MATCHER, so the entry
- *  users already have is left exactly as it is. */
-const BASH_MATCHER = "Bash";
-/** The lead's Agent tool call, for the subagent's task description. "Task"
- *  is the tool's older name. A separate PreToolUse entry on the session-event
- *  bridge, so it never reaches hook-bridge.sh's snapshot code. */
-const AGENT_MATCHER = "Agent|Task";
-// Short: the hook no longer waits on a human decision (see ReviewServer),
-// just a local server round-trip to record the pre-edit snapshot, so this
-// only needs to cover slow disk I/O, not review time.
-const DEFAULT_TIMEOUT_SECONDS = 15;
-// Shorter still: the Stop bridge posts a bodyless "turn is over" ping and
-// reads nothing back, and it runs while Claude is trying to finish -- so it
-// gets the tightest budget of the two.
-const TURN_END_TIMEOUT_SECONDS = 10;
-// Same bodyless-ping shape as Stop, and same reasoning: nothing here should
-// ever be slow enough to need more than a few seconds.
-const NOTIFICATION_TIMEOUT_SECONDS = 5;
-// Same again: one small POST, and SessionStart/UserPromptSubmit run while
-// the user is waiting for Claude to start.
-const SESSION_EVENT_TIMEOUT_SECONDS = 5;
 const GITIGNORE_LINE = ".claude/settings.local.json";
 
 export function getVaultBasePath(app: App): string {
@@ -97,9 +22,12 @@ export function getVaultBasePath(app: App): string {
   return adapter.getBasePath();
 }
 
+function pluginPath(app: App, manifest: PluginManifest, ...parts: string[]): string {
+  return pathJoin(getVaultBasePath(app), app.vault.configDir, "plugins", manifest.id, ...parts);
+}
+
 function resourcePath(app: App, manifest: PluginManifest, fileName: string): string {
-  const basePath = getVaultBasePath(app);
-  return pathJoin(basePath, app.vault.configDir, "plugins", manifest.id, "resources", fileName);
+  return pluginPath(app, manifest, "resources", fileName);
 }
 
 export function getHookBridgePath(app: App, manifest: PluginManifest): string {
@@ -118,25 +46,40 @@ export function getSessionEventBridgePath(app: App, manifest: PluginManifest): s
   return resourcePath(app, manifest, "session-event-bridge.sh");
 }
 
-export interface HookOptions {
-  experience: Experience;
-  /** Only honoured in Multi-agent. */
-  trackSubagents: boolean;
+function bridgePaths(app: App, manifest: PluginManifest): BridgePaths {
+  return {
+    hookBridge: getHookBridgePath(app, manifest),
+    turnEnd: getTurnEndBridgePath(app, manifest),
+    notification: getNotificationBridgePath(app, manifest),
+    sessionEvent: getSessionEventBridgePath(app, manifest),
+  };
 }
 
 /**
- * Idempotently ensures the vault's project-scoped .claude/settings.local.json
- * wires our hooks for the given options -- always PreToolUse (record each
- * write for review), Stop (turn is over), and Notification (Claude needs
- * permission or is waiting on the user); in Multi-agent also SessionStart,
- * SessionEnd, UserPromptSubmit and StopFailure, plus, while subagents are tracked, the
- * Agent tool's PreToolUse, SubagentStart and SubagentStop. Hooks the options
- * don't call for are removed. Never clobbers hooks or settings the user
- * already has there.
+ * Wires our hooks up for the given options in two places:
+ *
+ * - The plugin's own claude-settings.json, which every Terminus terminal
+ *   hands `claude` with --settings (see the shell integration), so the hooks
+ *   run wherever Claude is started: a terminal left in a project folder
+ *   outside the vault, or a helper opened in its sender's folder. Written
+ *   first, so a vault settings file we can't parse doesn't cost it.
+ * - The vault's project-scoped .claude/settings.local.json, for a Claude
+ *   started in the vault some other way (a shell without the integration,
+ *   or `command claude`). Idempotent; hooks the options don't call for are
+ *   removed, and hooks or settings the user already has there are never
+ *   clobbered.
+ *
+ * Claude Code runs a hook found in both once.
  */
 export async function provisionClaudeSettings(app: App, manifest: PluginManifest, options: HookOptions): Promise<void> {
-  const multiAgent = options.experience === "multi-agent";
-  const trackSubagents = multiAgent && options.trackSubagents;
+  const paths = bridgePaths(app, manifest);
+  const specs = terminusHooks(paths, options);
+
+  const hookSettingsPath = pluginPath(app, manifest, HOOK_SETTINGS_FILE);
+  const hookSettings = JSON.stringify(hookSettingsFile(specs), null, 2) + "\n";
+  if ((await readTextFileIfExists(hookSettingsPath)) !== hookSettings) {
+    await writeTextFile(hookSettingsPath, hookSettings);
+  }
 
   const basePath = getVaultBasePath(app);
   const claudeDir = pathJoin(basePath, ".claude");
@@ -154,71 +97,16 @@ export async function provisionClaudeSettings(app: App, manifest: PluginManifest
   const hooks = (settings.hooks ??= {});
 
   // Entries written before commands were quoted fail for a path with a space.
-  const quotedLegacy = quoteLegacyCommands(hooks as Record<string, Array<{ hooks?: Array<{ command?: string }> }>>, [
-    getHookBridgePath(app, manifest),
-    getTurnEndBridgePath(app, manifest),
-    getNotificationBridgePath(app, manifest),
-    getSessionEventBridgePath(app, manifest),
-  ]);
+  let changed = quoteLegacyCommands(hooks as Record<string, Array<{ hooks?: Array<{ command?: string }> }>>, [paths.hookBridge, paths.turnEnd, paths.notification, paths.sessionEvent]);
 
-  // Separate ensure calls rather than one loop over a table: the events
-  // differ in more than their command string (Stop and Notification take no
-  // matcher, since neither is tied to a tool), and the table would be longer
-  // than this.
-  const preToolUseChanged = ensureHook(hooks, "PreToolUse", {
-    matcher: MATCHER,
-    command: hookCommand(getHookBridgePath(app, manifest)),
-    timeout: DEFAULT_TIMEOUT_SECONDS,
-  });
-  const stopChanged = ensureHook(hooks, "Stop", {
-    command: hookCommand(getTurnEndBridgePath(app, manifest)),
-    timeout: TURN_END_TIMEOUT_SECONDS,
-  });
-  const notificationChanged = ensureHook(hooks, "Notification", {
-    command: hookCommand(getNotificationBridgePath(app, manifest)),
-    timeout: NOTIFICATION_TIMEOUT_SECONDS,
-  });
-  // Both experiences: Classic's Pending Changes and the Multi-agent inbox
-  // are fed by the same store, so a shell write belongs in both.
-  const bridge = hookCommand(getHookBridgePath(app, manifest));
-  const bashPreChanged = ensureHook(hooks, "PreToolUse", {
-    matcher: BASH_MATCHER,
-    command: bridge,
-    timeout: DEFAULT_TIMEOUT_SECONDS,
-    distinctMatcher: true,
-  });
-  const bashPostChanged = ensureHook(hooks, "PostToolUse", {
-    matcher: BASH_MATCHER,
-    command: bridge,
-    timeout: DEFAULT_TIMEOUT_SECONDS,
-    distinctMatcher: true,
-  });
+  // Not `changed ||= ensureHook(...)`: once something changed, that would
+  // skip the call, and a fresh vault would be missing the later hooks.
+  for (const spec of specs) {
+    const specChanged = spec.wanted ? ensureHook(hooks, spec.event, spec) : removeHook(hooks, spec.event, spec.command);
+    changed ||= specChanged;
+  }
 
-  const sessionEventBridge = hookCommand(getSessionEventBridgePath(app, manifest));
-  const sessionHook = { command: sessionEventBridge, timeout: SESSION_EVENT_TIMEOUT_SECONDS };
-  let sessionHooksChanged = false;
-  for (const event of MULTI_AGENT_ONLY_EVENTS) {
-    const changed = multiAgent ? ensureHook(hooks, event, sessionHook) : removeHook(hooks, event, sessionEventBridge);
-    sessionHooksChanged ||= changed;
-  }
-  for (const event of SHARED_SESSION_EVENTS) {
-    // Not `||= ensureHook(...)`: once something changed, that would skip
-    // the call, and a fresh vault would get no SessionStart hook.
-    const changed = ensureHook(hooks, event, sessionHook);
-    sessionHooksChanged ||= changed;
-  }
-  for (const event of SUBAGENT_EVENTS) {
-    const changed = trackSubagents ? ensureHook(hooks, event, sessionHook) : removeHook(hooks, event, sessionEventBridge);
-    sessionHooksChanged ||= changed;
-  }
-  // The same command path under PreToolUse is only ever this entry, so
-  // ensureHook/removeHook's command match finds it beside hook-bridge.sh's.
-  const agentToolChanged = trackSubagents
-    ? ensureHook(hooks, "PreToolUse", { ...sessionHook, matcher: AGENT_MATCHER })
-    : removeHook(hooks, "PreToolUse", sessionEventBridge);
-  sessionHooksChanged ||= agentToolChanged;
-
-  if (quotedLegacy || preToolUseChanged || stopChanged || notificationChanged || sessionHooksChanged || bashPreChanged || bashPostChanged) {
+  if (changed) {
     await writeTextFile(settingsPath, JSON.stringify(settings, null, 2) + "\n");
   }
 

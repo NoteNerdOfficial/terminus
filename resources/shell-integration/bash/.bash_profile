@@ -67,3 +67,36 @@ __rt_precmd() {
   __rt_preexec_armed=1
 }
 PROMPT_COMMAND="__rt_precmd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+
+# Claude in any folder. Terminus's hooks live in the vault's
+# .claude/settings.local.json, which Claude only reads when it's started in
+# the vault: a terminal left in a project folder never told Terminus a turn
+# had ended or needed an answer. The same hooks are also in a settings file
+# (TERMINUS_HOOK_SETTINGS), and `claude` here passes it with --settings, so
+# they run wherever Claude starts. Claude Code runs a hook found in both
+# places once.
+#
+# The user's profile (and the .bashrc it sources) has already run above, so
+# a `claude` alias of theirs gets --settings added to it; a `claude`
+# function of theirs is left alone. bash 3.2 (macOS's) has no
+# BASH_ALIASES, so the alias is read back from `alias claude`, whose output
+# is already shell-quoted. `function claude` rather than `claude()`, so the
+# alias can't be expanded into the definition.
+__rt_wrap_claude() {
+  [[ -n "${TERMINUS_HOOK_SETTINGS:-}" && -f "$TERMINUS_HOOK_SETTINGS" ]] || return 0
+  local current
+  if current="$(alias claude 2>/dev/null)"; then
+    eval "current=${current#alias claude=}"
+    alias claude="$current --settings $(printf '%q' "$TERMINUS_HOOK_SETTINGS")"
+  elif ! declare -F claude >/dev/null; then
+    function claude {
+      if [[ -f "${TERMINUS_HOOK_SETTINGS:-}" ]]; then
+        command claude --settings "$TERMINUS_HOOK_SETTINGS" "$@"
+      else
+        command claude "$@"
+      fi
+    }
+  fi
+}
+__rt_wrap_claude
+unset -f __rt_wrap_claude
