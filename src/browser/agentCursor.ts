@@ -163,6 +163,9 @@ export class AgentCursor {
   private glideTimer = 0;
   private expressionTimer = 0;
   private expression: Expression | null = null;
+  /** Its session is mid-turn in the terminal: between actions it hovers
+   *  instead of dozing. */
+  private awake = false;
 
   constructor(stage: HTMLElement, name: string) {
     this.ripples = stage.createDiv({ cls: "terminus-agent-browser-ripples" });
@@ -217,7 +220,7 @@ export class AgentCursor {
     const flipped = roomRight < BUBBLE_ROOM && point.x > roomRight;
     this.el.toggleClass("is-flipped", flipped);
     this.el.setCssProps({ "--terminus-bubble-room": `${Math.max(BUBBLE_MIN, (flipped ? point.x : roomRight) - BUBBLE_GAP)}px` });
-    this.el.removeClass("is-resting");
+    this.el.removeClass("is-resting", "is-hovering");
     this.el.show();
 
     window.clearTimeout(this.moodTimer);
@@ -240,12 +243,12 @@ export class AgentCursor {
    */
   express(expression: Expression, say?: { doing: string; target: string }): void {
     if (say) this.say(say.doing, say.target);
-    const wasResting = this.el.hasClass("is-resting");
+    const wasSettled = this.settled();
     if (!this.at) {
       this.glide(ENTRY);
       this.el.show();
     }
-    this.el.removeClass("is-resting");
+    this.el.removeClass("is-resting", "is-hovering");
     if (this.expression) this.el.removeClass(`is-expr-${this.expression}`);
     this.expression = expression;
     this.pop(this.el, `is-expr-${expression}`);
@@ -253,16 +256,34 @@ export class AgentCursor {
     this.expressionTimer = window.setTimeout(() => {
       this.el.removeClass(`is-expr-${expression}`);
       this.expression = null;
-      if (wasResting && !this.el.hasClass("is-clicking") && !this.el.hasClass("is-typing") && !this.el.hasClass("is-reading")) {
-        this.el.addClass("is-resting");
+      if (wasSettled && !this.el.hasClass("is-clicking") && !this.el.hasClass("is-typing") && !this.el.hasClass("is-reading")) {
+        this.settle();
       }
     }, EXPRESSION_MS);
   }
 
-  /** The agent has gone quiet: only the dozing companion stays. */
+  /** Between actions: it hovers in place while its session is still
+   *  working in the terminal, and dozes once the turn is over. */
   rest(): void {
     this.el.removeClass("is-clicking", "is-typing", "is-reading", "is-moving");
-    this.el.addClass("is-resting");
+    this.settle();
+  }
+
+  /** Whether the agent's session is mid-turn. Wakes or settles a companion
+   *  that's between actions; one acting something out carries on. */
+  setAwake(awake: boolean): void {
+    if (this.awake === awake) return;
+    this.awake = awake;
+    if (this.settled()) this.settle();
+  }
+
+  private settled(): boolean {
+    return this.el.hasClass("is-resting") || this.el.hasClass("is-hovering");
+  }
+
+  private settle(): void {
+    this.el.toggleClass("is-hovering", this.awake);
+    this.el.toggleClass("is-resting", !this.awake);
   }
 
   dispose(): void {

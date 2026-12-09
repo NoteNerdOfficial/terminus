@@ -25743,6 +25743,9 @@ var AgentCursor = class {
     this.glideTimer = 0;
     this.expressionTimer = 0;
     this.expression = null;
+    /** Its session is mid-turn in the terminal: between actions it hovers
+     *  instead of dozing. */
+    this.awake = false;
     this.ripples = stage.createDiv({ cls: "terminus-agent-browser-ripples" });
     this.el = stage.createDiv({ cls: ["terminus-agent-cursor", "is-resting"] });
     this.el.hide();
@@ -25786,7 +25789,7 @@ var AgentCursor = class {
     const flipped = roomRight < BUBBLE_ROOM && point.x > roomRight;
     this.el.toggleClass("is-flipped", flipped);
     this.el.setCssProps({ "--terminus-bubble-room": `${Math.max(BUBBLE_MIN, (flipped ? point.x : roomRight) - BUBBLE_GAP)}px` });
-    this.el.removeClass("is-resting");
+    this.el.removeClass("is-resting", "is-hovering");
     this.el.show();
     window.clearTimeout(this.moodTimer);
     this.el.removeClass("is-clicking", "is-typing", "is-reading");
@@ -25806,12 +25809,12 @@ var AgentCursor = class {
    */
   express(expression, say) {
     if (say) this.say(say.doing, say.target);
-    const wasResting = this.el.hasClass("is-resting");
+    const wasSettled = this.settled();
     if (!this.at) {
       this.glide(ENTRY);
       this.el.show();
     }
-    this.el.removeClass("is-resting");
+    this.el.removeClass("is-resting", "is-hovering");
     if (this.expression) this.el.removeClass(`is-expr-${this.expression}`);
     this.expression = expression;
     this.pop(this.el, `is-expr-${expression}`);
@@ -25819,15 +25822,30 @@ var AgentCursor = class {
     this.expressionTimer = window.setTimeout(() => {
       this.el.removeClass(`is-expr-${expression}`);
       this.expression = null;
-      if (wasResting && !this.el.hasClass("is-clicking") && !this.el.hasClass("is-typing") && !this.el.hasClass("is-reading")) {
-        this.el.addClass("is-resting");
+      if (wasSettled && !this.el.hasClass("is-clicking") && !this.el.hasClass("is-typing") && !this.el.hasClass("is-reading")) {
+        this.settle();
       }
     }, EXPRESSION_MS);
   }
-  /** The agent has gone quiet: only the dozing companion stays. */
+  /** Between actions: it hovers in place while its session is still
+   *  working in the terminal, and dozes once the turn is over. */
   rest() {
     this.el.removeClass("is-clicking", "is-typing", "is-reading", "is-moving");
-    this.el.addClass("is-resting");
+    this.settle();
+  }
+  /** Whether the agent's session is mid-turn. Wakes or settles a companion
+   *  that's between actions; one acting something out carries on. */
+  setAwake(awake) {
+    if (this.awake === awake) return;
+    this.awake = awake;
+    if (this.settled()) this.settle();
+  }
+  settled() {
+    return this.el.hasClass("is-resting") || this.el.hasClass("is-hovering");
+  }
+  settle() {
+    this.el.toggleClass("is-hovering", this.awake);
+    this.el.toggleClass("is-resting", !this.awake);
   }
   dispose() {
     window.clearTimeout(this.moodTimer);
@@ -29273,6 +29291,13 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     if (!this.hasAgent() && !this.editor) return;
     (_a7 = this.cursor) == null ? void 0 : _a7.express(expression, say);
   }
+  /** From AgentBrowser when a session's status changes: the companion stays
+   *  awake while any session it stands for is mid-turn. */
+  syncAwake() {
+    var _a7, _b, _c2;
+    const tokens = [(_b = (_a7 = this.editor) == null ? void 0 : _a7.token) != null ? _b : null, this.ownerToken, ...this.sharedWith];
+    (_c2 = this.cursor) == null ? void 0 : _c2.setAwake(tokens.some((token) => token !== null && this.browser.sessionWorking(token)));
+  }
   hasAgent() {
     return this.ownerToken !== null || this.sharedWith.size > 0;
   }
@@ -29376,6 +29401,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     const owner = this.state.ownerLabel;
     const shared = [...this.sharedWith].map((token) => this.browser.terminalName(token));
     (_g = this.cursor) == null ? void 0 : _g.setName((_f = (_e4 = (_d = (_c2 = this.editor) == null ? void 0 : _c2.name) != null ? _d : owner) != null ? _e4 : shared[0]) != null ? _f : "Agent");
+    this.syncAwake();
     if (this.iconEl) (0, import_obsidian26.setIcon)(this.iconEl, owner || shared.length ? "bot" : "globe");
     (_h = this.ownerEl) == null ? void 0 : _h.setText(owner ? `Driven by ${owner}` : shared.length ? `Shared with ${shared.join(", ")}` : "");
     (_i3 = this.ownerEl) == null ? void 0 : _i3.toggle(Boolean(owner || shared.length));
@@ -33311,6 +33337,15 @@ var AgentBrowser = class {
     this.plugin.registerEvent(this.plugin.app.vault.on("rename", (file, oldPath) => this.vaultFileMoved(oldPath, file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.vaultFileDeleted(file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("create", (file) => this.vaultFileCreated(file.path)));
+    this.plugin.agentSessionStore.on("change", () => {
+      for (const view of this.views()) view.syncAwake();
+    });
+  }
+  /** Mid-turn: working, or paused on a question for the user. */
+  sessionWorking(token) {
+    var _a7;
+    const status = (_a7 = this.plugin.agentSessionStore.get(token)) == null ? void 0 : _a7.status;
+    return status === "working" || status === "needs-attention";
   }
   vaultBases() {
     const base = this.plugin.getVaultBasePath();

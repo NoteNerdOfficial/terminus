@@ -657,6 +657,13 @@ export class AgentBrowserView extends ItemView {
     this.cursor?.express(expression, say);
   }
 
+  /** From AgentBrowser when a session's status changes: the companion stays
+   *  awake while any session it stands for is mid-turn. */
+  syncAwake(): void {
+    const tokens = [this.editor?.token ?? null, this.ownerToken, ...this.sharedWith];
+    this.cursor?.setAwake(tokens.some((token) => token !== null && this.browser.sessionWorking(token)));
+  }
+
   private hasAgent(): boolean {
     return this.ownerToken !== null || this.sharedWith.size > 0;
   }
@@ -767,6 +774,7 @@ export class AgentBrowserView extends ItemView {
     const owner = this.state.ownerLabel;
     const shared = [...this.sharedWith].map((token) => this.browser.terminalName(token));
     this.cursor?.setName(this.editor?.name ?? owner ?? shared[0] ?? "Agent");
+    this.syncAwake();
     if (this.iconEl) setIcon(this.iconEl, owner || shared.length ? "bot" : "globe");
     // Only said when there's someone to name: a browser of the user's own needs no label.
     this.ownerEl?.setText(owner ? `Driven by ${owner}` : shared.length ? `Shared with ${shared.join(", ")}` : "");

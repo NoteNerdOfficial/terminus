@@ -81,6 +81,16 @@ export class AgentBrowser {
     this.plugin.registerEvent(this.plugin.app.vault.on("rename", (file, oldPath) => this.vaultFileMoved(oldPath, file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.vaultFileDeleted(file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("create", (file) => this.vaultFileCreated(file.path)));
+    // The companion stays awake while its session works in the terminal.
+    this.plugin.agentSessionStore.on("change", () => {
+      for (const view of this.views()) view.syncAwake();
+    });
+  }
+
+  /** Mid-turn: working, or paused on a question for the user. */
+  sessionWorking(token: string): boolean {
+    const status = this.plugin.agentSessionStore.get(token)?.status;
+    return status === "working" || status === "needs-attention";
   }
 
   private vaultBases(): string[] {

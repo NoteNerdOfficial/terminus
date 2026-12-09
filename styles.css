@@ -5685,6 +5685,22 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   display: none;
 }
 
+/* Hovering: awake between actions while its session works in the terminal.
+   It floats in a small loop and paddles slowly, eyes open; the bubble goes
+   until the next action says something new. */
+.terminus-agent-cursor.is-hovering .buddy-sprite {
+  animation: terminus-pixel-hover 2400ms steps(1, end) infinite;
+}
+
+.terminus-agent-cursor.is-hovering .buddy-frame-0,
+.terminus-agent-cursor.is-hovering .buddy-frame-1 {
+  animation-duration: 1200ms;
+}
+
+.terminus-agent-cursor.is-hovering .terminus-agent-cursor-bubble {
+  display: none;
+}
+
 /* The speech bubble: themed, rounded, the corner nearest the companion tucked in */
 .terminus-agent-cursor-bubble {
   position: absolute;
@@ -5795,6 +5811,17 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   50% { translate: 0 var(--terminus-px); }
 }
 
+@keyframes terminus-pixel-hover {
+  0% { translate: 0 0; }
+  12.5% { translate: var(--terminus-px) calc(-1 * var(--terminus-px)); }
+  25% { translate: var(--terminus-px) calc(-2 * var(--terminus-px)); }
+  37.5% { translate: 0 calc(-3 * var(--terminus-px)); }
+  50% { translate: calc(-1 * var(--terminus-px)) calc(-3 * var(--terminus-px)); }
+  62.5% { translate: calc(-1 * var(--terminus-px)) calc(-2 * var(--terminus-px)); }
+  75% { translate: 0 calc(-1 * var(--terminus-px)); }
+  87.5% { translate: 0 0; }
+}
+
 @keyframes terminus-pixel-look {
   0% { scale: 1 1; }
   50% { scale: -1 1; }
@@ -5848,6 +5875,9 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   .terminus-agent-cursor.is-resting .buddy-sprite,
   .terminus-agent-cursor.is-resting .buddy-frame-0,
   .terminus-agent-cursor.is-resting .buddy-frame-1,
+  .terminus-agent-cursor.is-hovering .buddy-sprite,
+  .terminus-agent-cursor.is-hovering .buddy-frame-0,
+  .terminus-agent-cursor.is-hovering .buddy-frame-1,
   .terminus-agent-cursor .buddy-fx-zzz,
   .terminus-agent-cursor .buddy-fx-hello,
   .terminus-agent-cursor .buddy-fx-alarm,
