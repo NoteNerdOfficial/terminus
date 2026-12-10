@@ -9,6 +9,7 @@ import { StaticSites } from "../src/browser/StaticSites";
 import {
   contentTypeFor,
   isAllowedBrowserUrl,
+  isHtmlPath,
   isLoopbackHostHeader,
   isServableRelativePath,
   parseServeRequest,
@@ -16,6 +17,20 @@ import {
 } from "../src/browser/policy";
 
 const SITE = "0123456789abcdef0123456789abcdef";
+
+describe("HTML paths the browser opens", () => {
+  it("knows an HTML page by its extension, either case", () => {
+    for (const path of ["/vault/site/index.html", "page.htm", "Deck.HTML", "/Users/me/proto/a.b.html"]) {
+      assert.ok(isHtmlPath(path), path);
+    }
+  });
+
+  it("leaves other files alone", () => {
+    for (const path of ["/vault/note.md", "index.html.md", "style.css", "html", "/vault/html/readme.txt", "page.xhtml"]) {
+      assert.ok(!isHtmlPath(path), path);
+    }
+  });
+});
 
 describe("agent browser address policy", () => {
   it("opens pages on this computer", () => {

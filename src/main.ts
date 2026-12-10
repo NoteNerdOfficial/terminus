@@ -51,6 +51,7 @@ import { WhatsNewReviewModal } from "./modals/WhatsNewReviewModal";
 import { NoteReview } from "./review/noteReview";
 import { NoteKeeps } from "./review/noteKeeps";
 import { keepMarksExtension, refreshKeepMarks } from "./review/keepMarks";
+import type { TerminusBrowserLinks } from "./terminal/TerminalLinks";
 import { OpenInBrowserModal, TERMINUS_API_READY_EVENT, createTerminusApi, type TerminusApi } from "./browser/publicApi";
 import {
   DEFAULT_SETTINGS,
@@ -728,6 +729,16 @@ export default class TerminusPlugin extends Plugin {
     await this.saveSettings();
     if (!enabled) this.agentBrowser.closeAgentBrowsers();
     await this.provisionAgentSkill();
+  }
+
+  /** How terminals open local links in the Terminus browser, or null when
+   *  they go to the system's browser (see terminal/TerminalLinks.ts). */
+  terminusBrowserLinks(): TerminusBrowserLinks | null {
+    if (!this.settings.openLocalLinksInBrowser || !this.agentBrowser.available()) return null;
+    return {
+      openUrl: async (url) => (await this.agentBrowser.openForUser({ url })).leaf,
+      openFile: async (path, roots) => (await this.agentBrowser.openFileForUser(path, roots))?.leaf ?? null,
+    };
   }
 
   /** The skill teaches the browser only while agents may use it. */

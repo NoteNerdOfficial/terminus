@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, Platform, PluginSettingTab, Setting } from "obsidian";
 import { DEFAULT_GROUPS_DATA, GroupsData, resolveGroupsData } from "./state/GroupStore";
 import { getEnvVar } from "terminus-node-bridge";
 import { isFontAvailable, isFontMonospaced, listAvailableMonospaceFonts } from "./terminal/fontCatalog";
@@ -182,6 +182,10 @@ export interface TerminusSettings {
    *  as it acts, and where it's editing the page. Off from the browser's
    *  own toolbar, for every browser at once. */
   showBrowserCompanion: boolean;
+  /** Cmd/Ctrl+click on a localhost address or an HTML file in a terminal
+   *  opens it in the Terminus browser rather than the system's
+   *  (terminal/TerminalLinks.ts). Shift opens the system's either way. */
+  openLocalLinksInBrowser: boolean;
   /** Multi-agent's terminal groups (see GroupStore). Kept while Classic is
    *  selected, like the per-mode settings. */
   groups: GroupsData;
@@ -242,6 +246,7 @@ export const DEFAULT_SETTINGS: TerminusSettings = {
   scrollbackLines: 1000,
   autoThemeTerminal: true,
   showBrowserCompanion: true,
+  openLocalLinksInBrowser: true,
   startupCommand: "",
   ribbonIcon: "square-terminal",
   wikiLinkInsertFormat: "wikilink",
@@ -692,6 +697,19 @@ export class TerminusSettingTab extends PluginSettingTab {
             this.plugin.settings.terminalPlacement = value as TerminalPlacement;
             await this.plugin.saveSettings();
           })
+      );
+
+    const mod = Platform.isMacOS ? "Cmd" : "Ctrl";
+    new Setting(containerEl)
+      .setName("Open local links in the Terminus browser")
+      .setDesc(
+        `${mod}+click on a localhost address in a terminal, such as a dev server's, or on an HTML file in the vault or the terminal's folder, opens it in a Terminus browser tab. ${mod}+Shift+click opens your usual browser instead. Other web addresses always open in your usual browser.`
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.openLocalLinksInBrowser).onChange(async (value) => {
+          this.plugin.settings.openLocalLinksInBrowser = value;
+          await this.plugin.saveSettings();
+        })
       );
 
     new Setting(containerEl).setName("Terminal appearance").setHeading();

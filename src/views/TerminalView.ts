@@ -436,6 +436,7 @@ export class TerminalView extends ItemView {
       getCwd: () => this.cwdTracker?.getCwd() ?? this.restoredCwd,
       getVaultBasePath: () => this.plugin.getVaultBasePath(),
       onTabOpened: (leaf) => this.plugin.groups.addTabToGroup(leaf, this.groupIdValue),
+      terminusBrowser: () => this.plugin.terminusBrowserLinks(),
     });
 
     this.plugin.reviewServer.register(this.token, {

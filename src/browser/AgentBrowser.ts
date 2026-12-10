@@ -1,4 +1,4 @@
-import type { WorkspaceLeaf } from "obsidian";
+import { Notice, TFile, type WorkspaceLeaf } from "obsidian";
 import {
   pathRelative,
   configureBrowserSession,
@@ -14,7 +14,7 @@ import {
 } from "terminus-node-bridge";
 import type TerminusPlugin from "../main";
 import { AGENT_BROWSER_PARTITION, AGENT_BROWSER_VIEW_TYPE, AgentBrowserView } from "./AgentBrowserView";
-import { isAllowedBrowserUrl, parseServeRequest } from "./policy";
+import { isAllowedBrowserUrl, isHtmlPath, isServableRelativePath, parseServeRequest } from "./policy";
 import { ReviewBook, composeReviewPrompt, siteOfPageKey, type NotePage, type ReviewNote } from "./review";
 import { editHints, isWebSource, type EditHints } from "./editTargets";
 import { pageDependsOn } from "./pageFiles";
@@ -81,6 +81,23 @@ export class AgentBrowser {
     this.plugin.registerEvent(this.plugin.app.vault.on("rename", (file, oldPath) => this.vaultFileMoved(oldPath, file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.vaultFileDeleted(file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("create", (file) => this.vaultFileCreated(file.path)));
+    // An HTML file's menu in the file list: open it here.
+    this.plugin.registerEvent(
+      this.plugin.app.workspace.on("file-menu", (menu, file, source) => {
+        if (source !== "file-explorer-context-menu" || !(file instanceof TFile) || !isHtmlPath(file.path) || !this.available()) return;
+        menu.addItem((item) =>
+          item
+            .setTitle("Open in Terminus browser")
+            .setIcon("globe")
+            .setSection("open")
+            .onClick(() => {
+              void this.openVaultFileForUser(file.path).catch((err: unknown) => {
+                new Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8000);
+              });
+            })
+        );
+      })
+    );
     // The companion stays awake while its session works in the terminal.
     this.plugin.agentSessionStore.on("change", () => {
       for (const view of this.views()) view.syncAwake();
@@ -358,7 +375,7 @@ export class AgentBrowser {
    * the file itself, or the folder's index.html. Which folders an agent may
    * serve is the caller's decision; this serves whatever it's given.
    */
-  async serve(path: string, ownerToken: string): Promise<{ url: string; siteId: string }> {
+  async serve(path: string, ownerToken: string | null): Promise<{ url: string; siteId: string }> {
     const kind = await fileKind(path);
     if (kind === null) throw new Error(`Nothing at ${path}`);
     const folder = kind === "directory" ? path : pathDirname(path);
@@ -428,6 +445,38 @@ export class AgentBrowser {
       return this.open({ url, registeredSiteId: target.siteId, placement, focus: true });
     }
     return this.open({ url: target.url, placement, focus: true });
+  }
+
+  /** The user opening a vault file, such as an HTML page from the file
+   *  list: its folder is served, as for an agent's `browser open --path`,
+   *  and stops being served when the view closes. */
+  async openVaultFileForUser(vaultPath: string, placement: BrowserPlacement = "tab"): Promise<AgentBrowserView> {
+    return this.openServedFileForUser(pathJoin(this.plugin.getVaultBasePath(), vaultPath), placement);
+  }
+
+  /**
+   * The user opening a file by its path, such as an HTML file a terminal
+   * printed: only one inside one of `roots` (the vault and the terminal's
+   * folder, the folders an agent may open too), and not a dotfile or under
+   * a dot-folder. Null when it isn't one, so the caller can open it the
+   * way it would have otherwise.
+   */
+  async openFileForUser(absolutePath: string, roots: string[], placement: BrowserPlacement = "tab"): Promise<AgentBrowserView | null> {
+    const real = await realPathIfExists(absolutePath);
+    if (!real) return null;
+    const realRoots = (await Promise.all(roots.map((root) => realPathIfExists(root)))).filter((root): root is string => root !== null);
+    if (!realRoots.some((root) => isServableRelativePath(pathRelative(root, real)))) return null;
+    return this.openServedFileForUser(real, placement);
+  }
+
+  private async openServedFileForUser(path: string, placement: BrowserPlacement): Promise<AgentBrowserView> {
+    const { url, siteId } = await this.serve(path, null);
+    try {
+      return await this.open({ url, siteId, placement, focus: true });
+    } catch (err) {
+      this.sites.revoke(siteId);
+      throw err;
+    }
   }
 
   /** Closes the browsers agents opened: when the user turns the browser or

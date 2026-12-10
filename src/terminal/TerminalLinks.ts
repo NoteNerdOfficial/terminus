@@ -2,6 +2,16 @@ import { App, Notice, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import { IBufferRange, IDisposable, ILink, Terminal } from "@xterm/xterm";
 import { fileExistsSync, getEnvVar, pathJoin, pathRelative } from "terminus-node-bridge";
 import { openWithSystemDefaultApp } from "../util/systemOpen";
+import { isAllowedBrowserUrl, isHtmlPath, isServableRelativePath } from "../browser/policy";
+
+/** Opens links in the Terminus browser rather than the system's. */
+export interface TerminusBrowserLinks {
+  /** A page on this computer (localhost, 127.0.0.1, [::1]). */
+  openUrl(url: string): Promise<WorkspaceLeaf>;
+  /** An HTML file. Null when it isn't in `roots` or is a dotfile, so the
+   *  link opens the way it would have otherwise. */
+  openFile(absolutePath: string, roots: string[]): Promise<WorkspaceLeaf | null>;
+}
 
 export interface TerminalLinkContext {
   app: App;
@@ -12,6 +22,9 @@ export interface TerminalLinkContext {
   /** A note tab this terminal just opened, so it can join the terminal's
    *  group (Multi-agent). */
   onTabOpened?: (leaf: WorkspaceLeaf) => void;
+  /** The Terminus browser, or null when local links open in the system's
+   *  browser (the setting is off, or this Obsidian can't host it). */
+  terminusBrowser?: () => TerminusBrowserLinks | null;
 }
 
 /**
@@ -165,9 +178,47 @@ function resolveAbsolutePath(ctx: TerminalLinkContext, path: string): string {
   return pathJoin(ctx.getCwd() ?? ctx.getVaultBasePath(), path);
 }
 
-async function openPathTarget(ctx: TerminalLinkContext, raw: string): Promise<void> {
+/** The folders an HTML file a terminal prints may be opened from in the
+ *  Terminus browser: the vault and the shell's folder, as for an agent. */
+function browserRoots(ctx: TerminalLinkContext): string[] {
+  const cwd = ctx.getCwd();
+  return cwd ? [ctx.getVaultBasePath(), cwd] : [ctx.getVaultBasePath()];
+}
+
+/** Whether a path link opens in the Terminus browser on Cmd/Ctrl+click:
+ *  an HTML file in the vault or the shell's folder. Symlinks are checked
+ *  again when it opens. */
+function pathOpensInTerminusBrowser(ctx: TerminalLinkContext, absolute: string): boolean {
+  if (!isHtmlPath(absolute) || !ctx.terminusBrowser?.()) return false;
+  return browserRoots(ctx).some((root) => isServableRelativePath(pathRelative(root, absolute)));
+}
+
+async function openPathTarget(ctx: TerminalLinkContext, raw: string, systemBrowser: boolean): Promise<void> {
   const { path, line } = parsePathTarget(raw);
   const absolute = resolveAbsolutePath(ctx, path);
+
+  // Only while the setting is on: off, an HTML file opens as it always did,
+  // Shift or not.
+  const browser = isHtmlPath(path) ? ctx.terminusBrowser?.() : null;
+  if (browser) {
+    // Cmd/Ctrl+Shift: the system's browser.
+    if (systemBrowser) {
+      if (fileExistsSync(absolute)) openWithSystemDefaultApp(absolute);
+      else new Notice(`Terminus: couldn't find ${path}`);
+      return;
+    }
+    try {
+      const leaf = await browser.openFile(absolute, browserRoots(ctx));
+      if (leaf) {
+        ctx.onTabOpened?.(leaf);
+        return;
+      }
+    } catch (err) {
+      new Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8000);
+      return;
+    }
+  }
+
   const relative = pathRelative(ctx.getVaultBasePath(), absolute).replace(/\\/g, "/");
 
   if (!relative.startsWith("..")) {
@@ -200,7 +251,7 @@ async function openPathTarget(ctx: TerminalLinkContext, raw: string): Promise<vo
   new Notice(`Terminus: couldn't find ${path}`);
 }
 
-function openUrlTarget(raw: string): void {
+function openUrlTarget(ctx: TerminalLinkContext, raw: string, systemBrowser: boolean): void {
   const normalized = raw.startsWith("www.") ? `https://${raw}` : raw;
   let parsed: URL;
   try {
@@ -212,13 +263,26 @@ function openUrlTarget(raw: string): void {
   // The matcher only ever produces http/https, but re-checking after
   // parsing keeps that guarantee local to the thing that acts on it.
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+  // A page on this computer, such as a dev server's: the Terminus browser,
+  // unless Shift asks for the system's. Anything else always goes there.
+  const browser = systemBrowser || !isAllowedBrowserUrl(parsed.href) ? null : ctx.terminusBrowser?.();
+  if (browser) {
+    browser.openUrl(parsed.href).then(
+      (leaf) => ctx.onTabOpened?.(leaf),
+      (err: unknown) => new Notice(`Terminus: ${err instanceof Error ? err.message : String(err)}`, 8000)
+    );
+    return;
+  }
   window.open(parsed.href, "_blank");
 }
 
 interface Candidate {
   index: number;
   text: string;
-  open(): void;
+  /** Cmd/Ctrl+click opens it in the Terminus browser. */
+  inTerminusBrowser: boolean;
+  /** `systemBrowser`: Shift was held too. */
+  open(systemBrowser: boolean): void;
 }
 
 function findCandidates(ctx: TerminalLinkContext, text: string): Candidate[] {
@@ -233,7 +297,13 @@ function findCandidates(ctx: TerminalLinkContext, text: string): Candidate[] {
     const matched = trimTrailingPunctuation(match[0]);
     if (!matched) continue;
     claimed.push([match.index, match.index + matched.length]);
-    candidates.push({ index: match.index, text: matched, open: () => openUrlTarget(matched) });
+    const href = matched.startsWith("www.") ? `https://${matched}` : matched;
+    candidates.push({
+      index: match.index,
+      text: matched,
+      inTerminusBrowser: isAllowedBrowserUrl(href) && !!ctx.terminusBrowser?.(),
+      open: (systemBrowser) => openUrlTarget(ctx, matched, systemBrowser),
+    });
   }
 
   PATH_PATTERN.lastIndex = 0;
@@ -253,8 +323,14 @@ function findCandidates(ctx: TerminalLinkContext, text: string): Candidate[] {
     // tightening distinguishes that from a genuine relative path; asking
     // the filesystem does. It also disposes of the remaining prose false
     // positives for free.
-    if (!fileExistsSync(resolveAbsolutePath(ctx, parsePathTarget(matched).path))) continue;
-    candidates.push({ index: start, text: matched, open: () => void openPathTarget(ctx, matched) });
+    const absolute = resolveAbsolutePath(ctx, parsePathTarget(matched).path);
+    if (!fileExistsSync(absolute)) continue;
+    candidates.push({
+      index: start,
+      text: matched,
+      inTerminusBrowser: pathOpensInTerminusBrowser(ctx, absolute),
+      open: (systemBrowser) => void openPathTarget(ctx, matched, systemBrowser),
+    });
   }
 
   return candidates;
@@ -282,8 +358,12 @@ class LinkTooltip {
     this.hide();
     const el = parent.createDiv({ cls: "xterm-hover terminus-link-hover", text: label });
     const bounds = parent.getBoundingClientRect();
+    // Centred on the pointer, but kept inside the terminal: near its edge
+    // a centred tooltip would be cut off.
+    const half = el.offsetWidth / 2;
+    const left = Math.min(Math.max(event.clientX - bounds.left, half), Math.max(half, bounds.width - half));
     el.setCssProps({
-      "--terminus-link-hover-left": `${event.clientX - bounds.left}px`,
+      "--terminus-link-hover-left": `${left}px`,
       "--terminus-link-hover-top": `${event.clientY - bounds.top}px`,
     });
     this.el = el;
@@ -333,10 +413,15 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
             // terminal.
             if (!event.metaKey && !event.ctrlKey) return;
             tooltip.hide();
-            candidate.open();
+            candidate.open(event.shiftKey);
           },
           hover(event) {
-            tooltip.show(event, `${MODIFIER_LABEL} + click to open`);
+            tooltip.show(
+              event,
+              candidate.inTerminusBrowser
+                ? `${MODIFIER_LABEL} + click: Terminus browser · add Shift for your browser`
+                : `${MODIFIER_LABEL} + click to open`
+            );
           },
           leave() {
             tooltip.hide();

@@ -15,8 +15,9 @@ export interface ServedSite {
   id: string;
   /** The folder, with symlinks resolved. */
   root: string;
-  /** The terminal (hook token) it was served for. */
-  ownerToken: string;
+  /** The terminal (hook token) it was served for; null when the user
+   *  opened it. */
+  ownerToken: string | null;
   /** `http://127.0.0.1:<port>/serve/<id>/`, ending in a slash. */
   baseUrl: string;
 }
@@ -41,7 +42,7 @@ export class StaticSites {
   constructor(private readonly port: () => number) {}
 
   /** Starts serving a folder. Throws if it isn't one. */
-  async serve(folder: string, ownerToken: string): Promise<ServedSite> {
+  async serve(folder: string, ownerToken: string | null): Promise<ServedSite> {
     const root = await realPathIfExists(folder);
     if (!root || (await fileKind(root)) !== "directory") throw new Error(`Not a folder: ${folder}`);
     const id = randomHex(16);

@@ -134,3 +134,9 @@ const CONTENT_TYPES: Record<string, string> = {
 export function contentTypeFor(extension: string): string {
   return CONTENT_TYPES[extension.toLowerCase()] ?? "application/octet-stream";
 }
+
+/** Whether a path names an HTML page, which the browser opens by serving
+ *  its folder (see StaticSites). */
+export function isHtmlPath(path: string): boolean {
+  return /\.html?$/i.test(path);
+}
