@@ -16766,20 +16766,33 @@ var LinkTooltip = class {
   }
 };
 var MODIFIER_LABEL = import_obsidian5.Platform.isMacOS ? "Cmd" : "Ctrl";
+function candidatesOnRow(term, ctx, bufferLineNumber) {
+  const logical = readLogicalLine(term, bufferLineNumber);
+  if (!logical) return [];
+  const placed = [];
+  for (const candidate of findCandidates(ctx, logical.text)) {
+    const range = toBufferRange(logical, term.cols, candidate.index, candidate.text.length);
+    if (!range) continue;
+    if (bufferLineNumber < range.start.y || bufferLineNumber > range.end.y) continue;
+    placed.push({ candidate, range });
+  }
+  return placed;
+}
+function rangeContains(range, x, y2) {
+  if (y2 < range.start.y || y2 > range.end.y) return false;
+  if (y2 === range.start.y && x < range.start.x) return false;
+  if (y2 === range.end.y && x > range.end.x) return false;
+  return true;
+}
+function tooltipLabel(candidate) {
+  return candidate.inTerminusBrowser ? `${MODIFIER_LABEL} + click: Terminus browser \xB7 add Shift for your browser` : `${MODIFIER_LABEL} + click to open`;
+}
 function registerTerminalLinks(term, ctx) {
   const tooltip = new LinkTooltip(term);
   const provider = term.registerLinkProvider({
     provideLinks(bufferLineNumber, callback) {
-      const logical = readLogicalLine(term, bufferLineNumber);
-      if (!logical) {
-        callback(void 0);
-        return;
-      }
       const links = [];
-      for (const candidate of findCandidates(ctx, logical.text)) {
-        const range = toBufferRange(logical, term.cols, candidate.index, candidate.text.length);
-        if (!range) continue;
-        if (bufferLineNumber < range.start.y || bufferLineNumber > range.end.y) continue;
+      for (const { candidate, range } of candidatesOnRow(term, ctx, bufferLineNumber)) {
         links.push({
           range,
           text: candidate.text,
@@ -16789,10 +16802,7 @@ function registerTerminalLinks(term, ctx) {
             candidate.open(event.shiftKey);
           },
           hover(event) {
-            tooltip.show(
-              event,
-              candidate.inTerminusBrowser ? `${MODIFIER_LABEL} + click: Terminus browser \xB7 add Shift for your browser` : `${MODIFIER_LABEL} + click to open`
-            );
+            tooltip.show(event, tooltipLabel(candidate));
           },
           leave() {
             tooltip.hide();
@@ -16802,7 +16812,7 @@ function registerTerminalLinks(term, ctx) {
       callback(links.length > 0 ? links : void 0);
     }
   });
-  term.options.linkHandler = osc8LinkHandler(ctx, tooltip);
+  term.options.linkHandler = osc8LinkHandler(term, ctx, tooltip);
   return {
     dispose() {
       tooltip.hide();
@@ -16811,7 +16821,13 @@ function registerTerminalLinks(term, ctx) {
     }
   };
 }
-function osc8LinkHandler(ctx, tooltip) {
+function osc8LinkHandler(term, ctx, tooltip) {
+  const ownAt = (range) => {
+    var _a7, _b;
+    return (_b = (_a7 = candidatesOnRow(term, ctx, range.start.y).find(
+      (placed) => rangeContains(placed.range, range.start.x, range.start.y)
+    )) == null ? void 0 : _a7.candidate) != null ? _b : null;
+  };
   const open = (uri, systemBrowser) => {
     if (/^https?:\/\//i.test(uri)) {
       openUrlTarget(ctx, uri, systemBrowser);
@@ -16827,12 +16843,19 @@ function osc8LinkHandler(ctx, tooltip) {
   };
   return {
     allowNonHttpProtocols: true,
-    activate(event, uri) {
+    activate(event, uri, range) {
       if (!event.metaKey && !event.ctrlKey) return;
       tooltip.hide();
-      open(uri, event.shiftKey);
+      const own = ownAt(range);
+      if (own) own.open(event.shiftKey);
+      else open(uri, event.shiftKey);
     },
-    hover(event, uri) {
+    hover(event, uri, range) {
+      const own = ownAt(range);
+      if (own) {
+        tooltip.show(event, tooltipLabel(own));
+        return;
+      }
       if (!/^https?:\/\//i.test(uri) && fileUrlToPath(uri) === null) return;
       tooltip.show(event, `${MODIFIER_LABEL} + click to open`);
     },

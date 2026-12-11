@@ -306,6 +306,41 @@ class LinkTooltip {
 
 const MODIFIER_LABEL = Platform.isMacOS ? "Cmd" : "Ctrl";
 
+interface PlacedCandidate {
+  candidate: Candidate;
+  range: IBufferRange;
+}
+
+/** The links our own matcher finds that touch one buffer row (1-based). */
+function candidatesOnRow(term: Terminal, ctx: TerminalLinkContext, bufferLineNumber: number): PlacedCandidate[] {
+  const logical = readLogicalLine(term, bufferLineNumber);
+  if (!logical) return [];
+  const placed: PlacedCandidate[] = [];
+  for (const candidate of findCandidates(ctx, logical.text)) {
+    const range = toBufferRange(logical, term.cols, candidate.index, candidate.text.length);
+    if (!range) continue;
+    // provideLinks is called per row, but the joined logical line spans
+    // several -- drop matches that don't touch the row actually asked
+    // about, or every row of a wrapped run reports the same link.
+    if (bufferLineNumber < range.start.y || bufferLineNumber > range.end.y) continue;
+    placed.push({ candidate, range });
+  }
+  return placed;
+}
+
+function rangeContains(range: IBufferRange, x: number, y: number): boolean {
+  if (y < range.start.y || y > range.end.y) return false;
+  if (y === range.start.y && x < range.start.x) return false;
+  if (y === range.end.y && x > range.end.x) return false;
+  return true;
+}
+
+function tooltipLabel(candidate: Candidate): string {
+  return candidate.inTerminusBrowser
+    ? `${MODIFIER_LABEL} + click: Terminus browser · add Shift for your browser`
+    : `${MODIFIER_LABEL} + click to open`;
+}
+
 /**
  * Makes file paths and URLs in terminal output clickable.
  *
@@ -320,20 +355,8 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
 
   const provider = term.registerLinkProvider({
     provideLinks(bufferLineNumber, callback) {
-      const logical = readLogicalLine(term, bufferLineNumber);
-      if (!logical) {
-        callback(undefined);
-        return;
-      }
-
       const links: ILink[] = [];
-      for (const candidate of findCandidates(ctx, logical.text)) {
-        const range = toBufferRange(logical, term.cols, candidate.index, candidate.text.length);
-        if (!range) continue;
-        // provideLinks is called per row, but the joined logical line spans
-        // several -- drop matches that don't touch the row actually asked
-        // about, or every row of a wrapped run reports the same link.
-        if (bufferLineNumber < range.start.y || bufferLineNumber > range.end.y) continue;
+      for (const { candidate, range } of candidatesOnRow(term, ctx, bufferLineNumber)) {
         links.push({
           range,
           text: candidate.text,
@@ -346,12 +369,7 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
             candidate.open(event.shiftKey);
           },
           hover(event) {
-            tooltip.show(
-              event,
-              candidate.inTerminusBrowser
-                ? `${MODIFIER_LABEL} + click: Terminus browser · add Shift for your browser`
-                : `${MODIFIER_LABEL} + click to open`
-            );
+            tooltip.show(event, tooltipLabel(candidate));
           },
           leave() {
             tooltip.hide();
@@ -362,7 +380,7 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
     },
   });
 
-  term.options.linkHandler = osc8LinkHandler(ctx, tooltip);
+  term.options.linkHandler = osc8LinkHandler(term, ctx, tooltip);
 
   return {
     dispose() {
@@ -385,7 +403,17 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
  * Only http(s) and file targets are acted on: the target is whatever the
  * program wrote, and no other scheme is ours to hand to the OS.
  */
-function osc8LinkHandler(ctx: TerminalLinkContext, tooltip: LinkTooltip): ILinkHandler {
+function osc8LinkHandler(term: Terminal, ctx: TerminalLinkContext, tooltip: LinkTooltip): ILinkHandler {
+  // xterm asks its own OSC 8 provider before ours and lets it win where
+  // the two overlap. When the hyperlink's visible text is itself a link we
+  // recognise -- a printed "notes.md:42", say -- that one is used: it
+  // carries the line, and the Terminus-browser routing, a bare file:// URL
+  // has lost.
+  const ownAt = (range: IBufferRange): Candidate | null =>
+    candidatesOnRow(term, ctx, range.start.y).find((placed) =>
+      rangeContains(placed.range, range.start.x, range.start.y)
+    )?.candidate ?? null;
+
   const open = (uri: string, systemBrowser: boolean): void => {
     if (/^https?:\/\//i.test(uri)) {
       openUrlTarget(ctx, uri, systemBrowser);
@@ -401,12 +429,19 @@ function osc8LinkHandler(ctx: TerminalLinkContext, tooltip: LinkTooltip): ILinkH
   };
   return {
     allowNonHttpProtocols: true,
-    activate(event, uri) {
+    activate(event, uri, range) {
       if (!event.metaKey && !event.ctrlKey) return;
       tooltip.hide();
-      open(uri, event.shiftKey);
+      const own = ownAt(range);
+      if (own) own.open(event.shiftKey);
+      else open(uri, event.shiftKey);
     },
-    hover(event, uri) {
+    hover(event, uri, range) {
+      const own = ownAt(range);
+      if (own) {
+        tooltip.show(event, tooltipLabel(own));
+        return;
+      }
       if (!/^https?:\/\//i.test(uri) && fileUrlToPath(uri) === null) return;
       tooltip.show(event, `${MODIFIER_LABEL} + click to open`);
     },
