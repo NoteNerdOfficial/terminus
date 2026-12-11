@@ -31,8 +31,9 @@ const COMPOSING_RETRY_MS = 1000;
 /** How long the companion stays at each part of the page an edit changes
  *  before going on to the next: its glide, and a beat to see it there. */
 const EDIT_STOP_MS = 900;
-/** How long a session's companion stays on a page it was editing, once its
- *  edits stop, in a browser no agent has otherwise. */
+/** How long a session's companion stays on a page it was editing, in a
+ *  browser no agent has otherwise, once its turn is over (or, for a
+ *  session whose turns Terminus can't see, once its edits stop). */
 const EDIT_LINGER_MS = 5000;
 /** How long the scan line keeps sweeping after the last edit is shown. */
 const SCAN_AFTER_MS = 2500;
@@ -660,6 +661,9 @@ export class AgentBrowserView extends ItemView {
   /** From AgentBrowser when a session's status changes: the companion stays
    *  awake while any session it stands for is mid-turn. */
   syncAwake(): void {
+    // A session editing this page keeps its companion here until its turn
+    // ends, then for a while longer (see holdEditor).
+    if (this.editor && !this.editorTimer && !this.browser.sessionWorking(this.editor.token)) this.holdEditor();
     const tokens = [this.editor?.token ?? null, this.ownerToken, ...this.sharedWith];
     this.cursor?.setAwake(tokens.some((token) => token !== null && this.browser.sessionWorking(token)));
   }
@@ -748,8 +752,23 @@ export class AgentBrowserView extends ItemView {
     if (changed) this.renderStrip();
     window.clearTimeout(this.scanTimer);
     this.scanTimer = window.setTimeout(() => this.contentEl.removeClass("is-agent-scanning"), EDIT_STOP_MS + SCAN_AFTER_MS);
+    this.holdEditor();
+  }
+
+  /**
+   * Keeps the editing session's companion on the page while its turn goes
+   * on, edits or not: Claude often reads or thinks for longer than one
+   * edit shows for, and in a browser no agent has, the companion is only
+   * on screen while a session is editing (the is-agent-editing class).
+   * Once the turn is over it lingers, dozing, and then goes. syncAwake,
+   * called whenever a session's status changes, starts that countdown.
+   */
+  private holdEditor(): void {
     window.clearTimeout(this.editorTimer);
+    this.editorTimer = 0;
+    if (!this.editor || this.browser.sessionWorking(this.editor.token)) return;
     this.editorTimer = window.setTimeout(() => {
+      this.editorTimer = 0;
       this.editor = null;
       this.contentEl.removeClass("is-agent-editing");
       this.renderStrip();

@@ -29356,6 +29356,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
    *  awake while any session it stands for is mid-turn. */
   syncAwake() {
     var _a7, _b, _c2;
+    if (this.editor && !this.editorTimer && !this.browser.sessionWorking(this.editor.token)) this.holdEditor();
     const tokens = [(_b = (_a7 = this.editor) == null ? void 0 : _a7.token) != null ? _b : null, this.ownerToken, ...this.sharedWith];
     (_c2 = this.cursor) == null ? void 0 : _c2.setAwake(tokens.some((token) => token !== null && this.browser.sessionWorking(token)));
   }
@@ -29437,8 +29438,22 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     if (changed) this.renderStrip();
     window.clearTimeout(this.scanTimer);
     this.scanTimer = window.setTimeout(() => this.contentEl.removeClass("is-agent-scanning"), EDIT_STOP_MS + SCAN_AFTER_MS);
+    this.holdEditor();
+  }
+  /**
+   * Keeps the editing session's companion on the page while its turn goes
+   * on, edits or not: Claude often reads or thinks for longer than one
+   * edit shows for, and in a browser no agent has, the companion is only
+   * on screen while a session is editing (the is-agent-editing class).
+   * Once the turn is over it lingers, dozing, and then goes. syncAwake,
+   * called whenever a session's status changes, starts that countdown.
+   */
+  holdEditor() {
     window.clearTimeout(this.editorTimer);
+    this.editorTimer = 0;
+    if (!this.editor || this.browser.sessionWorking(this.editor.token)) return;
     this.editorTimer = window.setTimeout(() => {
+      this.editorTimer = 0;
       this.editor = null;
       this.contentEl.removeClass("is-agent-editing");
       this.renderStrip();
