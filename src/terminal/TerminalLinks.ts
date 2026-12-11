@@ -1,8 +1,9 @@
 import { App, Notice, Platform, TFile, WorkspaceLeaf } from "obsidian";
-import { IBufferRange, IDisposable, ILink, Terminal } from "@xterm/xterm";
-import { fileExistsSync, getEnvVar, pathJoin, pathRelative } from "terminus-node-bridge";
+import { IBufferCell, IBufferRange, IDisposable, ILink, ILinkHandler, Terminal } from "@xterm/xterm";
+import { fileExistsSync, getEnvVar, pathRelative } from "terminus-node-bridge";
 import { openWithSystemDefaultApp } from "../util/systemOpen";
 import { isAllowedBrowserUrl, isHtmlPath, isServableRelativePath } from "../browser/policy";
+import { fileUrlToPath, findLinkTargets, LinkResolverDeps, LinkTarget } from "./linkTargets";
 
 /** Opens links in the Terminus browser rather than the system's. */
 export interface TerminusBrowserLinks {
@@ -27,70 +28,6 @@ export interface TerminalLinkContext {
   terminusBrowser?: () => TerminusBrowserLinks | null;
 }
 
-/**
- * Extensions a bare word must end in before it's treated as a file path.
- * Without a whitelist, a "word.word" matcher linkifies ordinary prose
- * ("e.g.", "1.0.24", "www.google.com"), and a terminal full of false
- * underlines is worse than no linkification at all.
- */
-const FILE_EXTENSIONS = [
-  "md", "markdown", "txt", "canvas", "base", "pdf",
-  "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "json", "jsonc",
-  "css", "scss", "sass", "less", "html", "htm", "xml", "svg",
-  "py", "rb", "php", "go", "rs", "java", "kt", "kts", "swift", "c", "h", "cpp", "hpp", "cc", "cs",
-  "sh", "bash", "zsh", "fish", "ps1",
-  "yml", "yaml", "toml", "ini", "conf", "cfg", "env", "lock",
-  "sql", "csv", "tsv", "log",
-  "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico",
-  "mp3", "mp4", "mov", "wav", "m4a", "webm",
-  "zip", "tar", "gz",
-  "vue", "svelte", "astro",
-];
-
-/** No spaces: a path containing one is rare in terminal output, and
- *  allowing them makes the matcher swallow whole sentences. */
-const PATH_SEGMENT = String.raw`[\w.@+\-]+`;
-
-/** Trailing `:12` / `:12:34` is the near-universal "file:line[:col]" form
- *  compilers, linters and Claude itself print -- captured so a click can
- *  land on the right line rather than just the top of the file. */
-const PATH_PATTERN = new RegExp(
-  String.raw`(?:~\/|\.{1,2}\/|\/)?(?:${PATH_SEGMENT}\/)*${PATH_SEGMENT}\.(?:${FILE_EXTENSIONS.join("|")})(?::\d+){0,2}`,
-  "g"
-);
-
-const URL_PATTERN = /(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
-
-/** Prose routinely ends a sentence right after a URL or path, and the
- *  terminating punctuation is virtually never part of the target. Closing
- *  brackets are only trimmed when unbalanced, so a genuine `foo(1).md`
- *  survives. */
-function trimTrailingPunctuation(text: string): string {
-  let result = text;
-  for (;;) {
-    // Indexed rather than String.at(): `at` is ES2022 and this project's
-    // lib is ES2020, which leaves its result untyped -- and an untyped
-    // value spreads to every use of it below.
-    const last = result[result.length - 1];
-    if (!last) break;
-    if (".,;:!?'\"".includes(last)) {
-      result = result.slice(0, -1);
-      continue;
-    }
-    const opener = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : null;
-    if (opener) {
-      const opens = result.split(opener).length - 1;
-      const closes = result.split(last).length - 1;
-      if (closes > opens) {
-        result = result.slice(0, -1);
-        continue;
-      }
-    }
-    break;
-  }
-  return result;
-}
-
 /** Guards against a pathological wrapped "line" (a minified blob, a base64
  *  payload) turning one hover into a multi-megabyte string scan. Claude's
  *  own wrapped output is a handful of rows. */
@@ -100,6 +37,13 @@ interface LogicalLine {
   text: string;
   /** 0-based buffer row the joined text starts at. */
   startRow: number;
+  /** For each UTF-16 unit of `text`, the first and last cell it occupies,
+   *  counted from column 0 of `startRow`. A wide glyph (CJK, most emoji)
+   *  takes two cells and a non-BMP one two code units, so string offsets
+   *  and cells only line up on plain ASCII -- and vault note names are
+   *  exactly where emoji and accented names turn up. */
+  firstCell: number[];
+  lastCell: number[];
 }
 
 /**
@@ -109,9 +53,9 @@ interface LogicalLine {
  * run and forward to its end, joining them into the logical line the user
  * actually sees.
  *
- * translateToString(false) deliberately keeps trailing whitespace: every
- * row except the last is exactly `cols` wide, which is what makes a string
- * offset convertible back into (x, y) buffer coordinates below.
+ * Built cell by cell rather than with translateToString so each character
+ * keeps the cells it came from: an empty cell reads as a space, and the
+ * placeholder cell after a wide glyph is skipped.
  */
 function readLogicalLine(term: Terminal, bufferLineNumber: number): LogicalLine | null {
   const buffer = term.buffer.active;
@@ -130,52 +74,40 @@ function readLogicalLine(term: Terminal, bufferLineNumber: number): LogicalLine 
     endRow++;
   }
 
+  const cols = term.cols;
   let text = "";
+  const firstCell: number[] = [];
+  const lastCell: number[] = [];
+  let cell: IBufferCell | undefined;
   for (let row = startRow; row <= endRow; row++) {
     const line = buffer.getLine(row);
     if (!line) return null;
-    text += line.translateToString(false);
+    const rowOffset = (row - startRow) * cols;
+    for (let x = 0; x < line.length; x++) {
+      cell = line.getCell(x, cell);
+      if (!cell) break;
+      const width = cell.getWidth();
+      if (width === 0) continue;
+      const chars = cell.getChars() || " ";
+      for (let i = 0; i < chars.length; i++) {
+        firstCell.push(rowOffset + x);
+        lastCell.push(rowOffset + x + width - 1);
+      }
+      text += chars;
+    }
   }
-  return { text, startRow };
+  return { text, startRow, firstCell, lastCell };
 }
 
-/** Inverse of the row-joining above: a string offset back into 1-based
- *  buffer coordinates. Assumes single-width cells -- a CJK or emoji glyph
- *  earlier on the line shifts the result, the same limitation xterm's own
- *  web-links addon carries. */
-function toBufferRange(startRow: number, cols: number, index: number, length: number): IBufferRange {
-  const endIndex = index + length - 1;
+/** A match in the logical line back into 1-based buffer coordinates. */
+function toBufferRange(logical: LogicalLine, cols: number, index: number, length: number): IBufferRange | null {
+  const first = logical.firstCell[index];
+  const last = logical.lastCell[index + length - 1];
+  if (first === undefined || last === undefined) return null;
   return {
-    start: { x: (index % cols) + 1, y: startRow + Math.floor(index / cols) + 1 },
-    end: { x: (endIndex % cols) + 1, y: startRow + Math.floor(endIndex / cols) + 1 },
+    start: { x: (first % cols) + 1, y: logical.startRow + Math.floor(first / cols) + 1 },
+    end: { x: (last % cols) + 1, y: logical.startRow + Math.floor(last / cols) + 1 },
   };
-}
-
-function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
-}
-
-interface ParsedPath {
-  path: string;
-  /** 1-based, from a trailing ":42" -- undefined when none was present. */
-  line?: number;
-}
-
-function parsePathTarget(raw: string): ParsedPath {
-  const match = /^(.*?):(\d+)(?::\d+)?$/.exec(raw);
-  if (!match?.[1]) return { path: raw };
-  return { path: match[1], line: Number(match[2]) };
-}
-
-function resolveAbsolutePath(ctx: TerminalLinkContext, path: string): string {
-  if (path.startsWith("~/")) {
-    const home = getEnvVar("HOME") ?? getEnvVar("USERPROFILE");
-    if (home) return pathJoin(home, path.slice(2));
-  }
-  if (isAbsolutePath(path)) return path;
-  // A relative path in terminal output is relative to wherever the shell
-  // currently is, not the vault -- which is exactly what CwdTracker knows.
-  return pathJoin(ctx.getCwd() ?? ctx.getVaultBasePath(), path);
 }
 
 /** The folders an HTML file a terminal prints may be opened from in the
@@ -193,13 +125,20 @@ function pathOpensInTerminusBrowser(ctx: TerminalLinkContext, absolute: string):
   return browserRoots(ctx).some((root) => isServableRelativePath(pathRelative(root, absolute)));
 }
 
-async function openPathTarget(ctx: TerminalLinkContext, raw: string, systemBrowser: boolean): Promise<void> {
-  const { path, line } = parsePathTarget(raw);
-  const absolute = resolveAbsolutePath(ctx, path);
+interface FileTarget {
+  absolute: string;
+  /** What was printed, for a "couldn't find" notice. */
+  label: string;
+  line?: number;
+  subpath?: string;
+}
+
+async function openPathTarget(ctx: TerminalLinkContext, target: FileTarget, systemBrowser: boolean): Promise<void> {
+  const { absolute, label: path, line, subpath } = target;
 
   // Only while the setting is on: off, an HTML file opens as it always did,
   // Shift or not.
-  const browser = isHtmlPath(path) ? ctx.terminusBrowser?.() : null;
+  const browser = isHtmlPath(absolute) ? ctx.terminusBrowser?.() : null;
   if (browser) {
     // Cmd/Ctrl+Shift: the system's browser.
     if (systemBrowser) {
@@ -231,7 +170,11 @@ async function openPathTarget(ctx: TerminalLinkContext, raw: string, systemBrows
       // once it resolves gets overwritten and the file sits at the top.
       // The `:42` suffix is 1-based (compilers, linters and Claude all
       // count from one); eState.line is 0-based.
-      await leaf.openFile(file, line === undefined ? undefined : { eState: { line: Math.max(0, line - 1) } });
+      // A wikilink's "#Heading" goes the same way, as the subpath
+      // Obsidian's own link navigation hands the view.
+      const eState =
+        line !== undefined ? { line: Math.max(0, line - 1) } : subpath !== undefined ? { subpath } : undefined;
+      await leaf.openFile(file, eState ? { eState } : undefined);
       ctx.onTabOpened?.(leaf);
       return;
     }
@@ -285,55 +228,41 @@ interface Candidate {
   open(systemBrowser: boolean): void;
 }
 
+function resolverDeps(ctx: TerminalLinkContext): LinkResolverDeps {
+  const { vault, metadataCache } = ctx.app;
+  return {
+    cwd: ctx.getCwd(),
+    vaultRoot: ctx.getVaultBasePath(),
+    home: getEnvVar("HOME") ?? getEnvVar("USERPROFILE") ?? null,
+    exists: fileExistsSync,
+    isVaultFile: (vaultPath) => vault.getAbstractFileByPath(vaultPath) instanceof TFile,
+    // As if written in a note at the vault root: the terminal has no note
+    // of its own to resolve relative to.
+    resolveWikilink: (linkpath) => metadataCache.getFirstLinkpathDest(linkpath, "")?.path ?? null,
+  };
+}
+
+function toCandidate(ctx: TerminalLinkContext, target: LinkTarget): Candidate {
+  if (target.kind === "url") {
+    return {
+      index: target.index,
+      text: target.text,
+      inTerminusBrowser: isAllowedBrowserUrl(target.href) && !!ctx.terminusBrowser?.(),
+      open: (systemBrowser) => openUrlTarget(ctx, target.href, systemBrowser),
+    };
+  }
+  const file: FileTarget = { absolute: target.absolute, label: target.text, line: target.line, subpath: target.subpath };
+  return {
+    index: target.index,
+    text: target.text,
+    inTerminusBrowser: pathOpensInTerminusBrowser(ctx, target.absolute),
+    open: (systemBrowser) => void openPathTarget(ctx, file, systemBrowser),
+  };
+}
+
 function findCandidates(ctx: TerminalLinkContext, text: string): Candidate[] {
-  const candidates: Candidate[] = [];
-  const claimed: Array<[number, number]> = [];
-
-  // URLs first, and paths skip anything overlapping one: the path matcher
-  // would otherwise happily claim "example.com/notes/foo.md" out of the
-  // middle of "https://example.com/notes/foo.md".
-  URL_PATTERN.lastIndex = 0;
-  for (let match = URL_PATTERN.exec(text); match; match = URL_PATTERN.exec(text)) {
-    const matched = trimTrailingPunctuation(match[0]);
-    if (!matched) continue;
-    claimed.push([match.index, match.index + matched.length]);
-    const href = matched.startsWith("www.") ? `https://${matched}` : matched;
-    candidates.push({
-      index: match.index,
-      text: matched,
-      inTerminusBrowser: isAllowedBrowserUrl(href) && !!ctx.terminusBrowser?.(),
-      open: (systemBrowser) => openUrlTarget(ctx, matched, systemBrowser),
-    });
-  }
-
-  PATH_PATTERN.lastIndex = 0;
-  for (let match = PATH_PATTERN.exec(text); match; match = PATH_PATTERN.exec(text)) {
-    const matched = trimTrailingPunctuation(match[0]);
-    if (!matched) continue;
-    const start = match.index;
-    const end = start + matched.length;
-    if (claimed.some(([from, to]) => start < to && end > from)) continue;
-    // Only linkify a path that actually resolves. This is what keeps
-    // fragments of hard-wrapped paths out: a TUI that wraps its own output
-    // (Claude Code draws inside a bordered box and emits real newlines,
-    // so there is no isWrapped flag to rejoin on) leaves the tail of a long
-    // path sitting at the start of the next line, where it matches this
-    // pattern perfectly well on its own -- ".../apps-terminus/memory/x.md"
-    // offering "erminus/memory/x.md" as a link. No amount of pattern
-    // tightening distinguishes that from a genuine relative path; asking
-    // the filesystem does. It also disposes of the remaining prose false
-    // positives for free.
-    const absolute = resolveAbsolutePath(ctx, parsePathTarget(matched).path);
-    if (!fileExistsSync(absolute)) continue;
-    candidates.push({
-      index: start,
-      text: matched,
-      inTerminusBrowser: pathOpensInTerminusBrowser(ctx, absolute),
-      open: (systemBrowser) => void openPathTarget(ctx, matched, systemBrowser),
-    });
-  }
-
-  return candidates;
+  const deps = resolverDeps(ctx);
+  return findLinkTargets(text, deps).map((target) => toCandidate(ctx, target));
 }
 
 /**
@@ -399,7 +328,8 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
 
       const links: ILink[] = [];
       for (const candidate of findCandidates(ctx, logical.text)) {
-        const range = toBufferRange(logical.startRow, term.cols, candidate.index, candidate.text.length);
+        const range = toBufferRange(logical, term.cols, candidate.index, candidate.text.length);
+        if (!range) continue;
         // provideLinks is called per row, but the joined logical line spans
         // several -- drop matches that don't touch the row actually asked
         // about, or every row of a wrapped run reports the same link.
@@ -432,10 +362,56 @@ export function registerTerminalLinks(term: Terminal, ctx: TerminalLinkContext):
     },
   });
 
+  term.options.linkHandler = osc8LinkHandler(ctx, tooltip);
+
   return {
     dispose() {
       tooltip.hide();
       provider.dispose();
+      term.options.linkHandler = null;
+    },
+  };
+}
+
+/**
+ * OSC 8 hyperlinks: the escape sequence a program uses to make text a link
+ * whose target isn't printed. Claude Code emits them when it believes the
+ * terminal supports them -- inherited from the environment Obsidian was
+ * launched from -- for URLs and for the file paths it names.
+ *
+ * Without a handler of its own, xterm opens one on a plain click behind a
+ * confirm() dialog, and drops `file://` targets entirely. This routes both
+ * through the same openers, and the same Cmd/Ctrl rule, as everything else.
+ * Only http(s) and file targets are acted on: the target is whatever the
+ * program wrote, and no other scheme is ours to hand to the OS.
+ */
+function osc8LinkHandler(ctx: TerminalLinkContext, tooltip: LinkTooltip): ILinkHandler {
+  const open = (uri: string, systemBrowser: boolean): void => {
+    if (/^https?:\/\//i.test(uri)) {
+      openUrlTarget(ctx, uri, systemBrowser);
+      return;
+    }
+    const path = fileUrlToPath(uri);
+    if (path === null) return;
+    if (!fileExistsSync(path)) {
+      new Notice(`Terminus: couldn't find ${path}`);
+      return;
+    }
+    void openPathTarget(ctx, { absolute: path, label: path }, systemBrowser);
+  };
+  return {
+    allowNonHttpProtocols: true,
+    activate(event, uri) {
+      if (!event.metaKey && !event.ctrlKey) return;
+      tooltip.hide();
+      open(uri, event.shiftKey);
+    },
+    hover(event, uri) {
+      if (!/^https?:\/\//i.test(uri) && fileUrlToPath(uri) === null) return;
+      tooltip.show(event, `${MODIFIER_LABEL} + click to open`);
+    },
+    leave() {
+      tooltip.hide();
     },
   };
 }

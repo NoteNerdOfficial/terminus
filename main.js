@@ -84,7 +84,7 @@ var require_fs = __commonJS({
     exports.pathJoin = pathJoin19;
     exports.pathBasename = pathBasename15;
     exports.pathDirname = pathDirname6;
-    exports.pathRelative = pathRelative15;
+    exports.pathRelative = pathRelative16;
     exports.pathResolve = pathResolve2;
     exports.pathExtname = pathExtname2;
     exports.pathIsAbsolute = pathIsAbsolute2;
@@ -115,7 +115,7 @@ var require_fs = __commonJS({
     function pathDirname6(filePath) {
       return nodePath.dirname(filePath);
     }
-    function pathRelative15(from, to) {
+    function pathRelative16(from, to) {
       return nodePath.relative(from, to);
     }
     function pathResolve2(...segments) {
@@ -954,7 +954,7 @@ var TerminusMenu = class {
 };
 
 // src/main.ts
-var import_terminus_node_bridge38 = __toESM(require_dist());
+var import_terminus_node_bridge39 = __toESM(require_dist());
 
 // src/server/ReviewServer.ts
 var import_terminus_node_bridge = __toESM(require_dist());
@@ -15747,7 +15747,7 @@ var xr2 = class extends B3 {
 };
 
 // src/views/TerminalView.ts
-var import_terminus_node_bridge17 = __toESM(require_dist());
+var import_terminus_node_bridge18 = __toESM(require_dist());
 
 // src/node/emitter.ts
 var TypedEmitter = class {
@@ -16294,7 +16294,7 @@ var WikiLinkAutocomplete = class {
 
 // src/terminal/TerminalLinks.ts
 var import_obsidian5 = require("obsidian");
-var import_terminus_node_bridge11 = __toESM(require_dist());
+var import_terminus_node_bridge12 = __toESM(require_dist());
 
 // src/util/systemOpen.ts
 var import_obsidian4 = require("obsidian");
@@ -16314,7 +16314,8 @@ function openWithSystemDefaultApp(absolutePath) {
   }
 }
 
-// src/terminal/TerminalLinks.ts
+// src/terminal/linkTargets.ts
+var import_terminus_node_bridge11 = __toESM(require_dist());
 var FILE_EXTENSIONS = [
   "md",
   "markdown",
@@ -16392,12 +16393,18 @@ var FILE_EXTENSIONS = [
   "svelte",
   "astro"
 ];
-var PATH_SEGMENT = String.raw`[\w.@+\-]+`;
+var SEGMENT_CHAR = String.raw`(?:[\p{L}\p{M}\p{N}\p{Extended_Pictographic}_.@+\-%]|\u200d|\ufe0f)`;
+var PATH_SEGMENT = `${SEGMENT_CHAR}+`;
 var PATH_PATTERN = new RegExp(
-  String.raw`(?:~\/|\.{1,2}\/|\/)?(?:${PATH_SEGMENT}\/)*${PATH_SEGMENT}\.(?:${FILE_EXTENSIONS.join("|")})(?::\d+){0,2}`,
-  "g"
+  String.raw`(?:~\/|\.{1,2}\/|\/)?(?:${PATH_SEGMENT}\/)*${PATH_SEGMENT}\.(?:${FILE_EXTENSIONS.join("|")})(?::\d+){0,2}(?![\p{L}\p{N}_])`,
+  "gu"
 );
+var WORD_CHAR = new RegExp(String.raw`(?:${SEGMENT_CHAR}|[\/~])`, "u");
 var URL_PATTERN = /(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
+var FILE_URL_PATTERN = /file:\/\/[^\s<>"'`]+/gi;
+var WIKILINK_PATTERN = /\[\[([^[\]|#\n]+)(#[^[\]|\n]*)?(?:\|[^[\]\n]*)?\]\]/g;
+var MARKDOWN_TARGET_PATTERN = /\]\((<[^>\n]+>|[^()\s][^()\n]*?)\)/g;
+var MAX_SPACED_WORDS = 8;
 function trimTrailingPunctuation(text) {
   let result = text;
   for (; ; ) {
@@ -16420,6 +16427,163 @@ function trimTrailingPunctuation(text) {
   }
   return result;
 }
+function isAbsolutePath(path) {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+}
+function splitLineSuffix(raw) {
+  const match = /^(.*?):(\d+)(?::\d+)?$/.exec(raw);
+  if (!(match == null ? void 0 : match[1])) return { path: raw };
+  return { path: match[1], line: Number(match[2]) };
+}
+function decodePercent(path) {
+  if (!/%[0-9A-Fa-f]{2}/.test(path)) return path;
+  try {
+    return decodeURIComponent(path);
+  } catch (e) {
+    return path;
+  }
+}
+function absoluteCandidates(path, deps) {
+  if (path.startsWith("~/")) return deps.home ? [(0, import_terminus_node_bridge11.pathJoin)(deps.home, path.slice(2))] : [];
+  if (isAbsolutePath(path)) return [path];
+  const roots = deps.cwd && deps.cwd !== deps.vaultRoot ? [deps.cwd, deps.vaultRoot] : [deps.vaultRoot];
+  return roots.map((root) => (0, import_terminus_node_bridge11.pathJoin)(root, path));
+}
+function vaultPathOf(absolute, deps) {
+  const relative = (0, import_terminus_node_bridge11.pathRelative)(deps.vaultRoot, absolute).replace(/\\/g, "/");
+  if (!relative || relative.startsWith("../") || relative === ".." || isAbsolutePath(relative)) return null;
+  return relative;
+}
+function resolvePrintedPath(printed, deps, vaultOnly = false) {
+  const bare = printed.startsWith("@") ? printed.slice(1) : printed;
+  const forms = [bare];
+  const decoded = decodePercent(bare);
+  if (decoded !== bare) forms.push(decoded);
+  for (const form of forms) {
+    for (const absolute of absoluteCandidates(form, deps)) {
+      if (vaultOnly) {
+        const vaultPath = vaultPathOf(absolute, deps);
+        if (vaultPath && deps.isVaultFile(vaultPath)) return absolute;
+      } else if (deps.exists(absolute)) {
+        return absolute;
+      }
+    }
+  }
+  return null;
+}
+function fileUrlToPath(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (e) {
+    return null;
+  }
+  if (url.protocol !== "file:" || url.host && url.host !== "localhost") return null;
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch (e) {
+    return null;
+  }
+  return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
+}
+function codePointBefore(text, index) {
+  if (index <= 0) return "";
+  const low = text.charCodeAt(index - 1);
+  if (index >= 2 && low >= 56320 && low <= 57343) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 55296 && high <= 56319) return text.slice(index - 2, index);
+  }
+  return text.slice(index - 1, index);
+}
+function growOverSpaces(text, start, end, deps) {
+  let best = null;
+  let pos = start;
+  for (let words = 0; words < MAX_SPACED_WORDS; words++) {
+    if (text[pos - 1] !== " ") break;
+    let wordStart = pos - 1;
+    for (; ; ) {
+      const back = codePointBefore(text, wordStart);
+      if (!back || !WORD_CHAR.test(back)) break;
+      wordStart -= back.length;
+    }
+    if (wordStart === pos - 1) break;
+    pos = wordStart;
+    const { path } = splitLineSuffix(text.slice(pos, end));
+    const absolute = resolvePrintedPath(path, deps, true);
+    if (absolute) best = { start: pos, absolute };
+  }
+  return best;
+}
+function overlaps(claimed, start, end) {
+  return claimed.some(([from, to]) => start < to && end > from);
+}
+function findLinkTargets(text, deps) {
+  var _a7, _b;
+  const targets = [];
+  const claimed = [];
+  const claim = (target) => {
+    claimed.push([target.index, target.index + target.text.length]);
+    targets.push(target);
+  };
+  WIKILINK_PATTERN.lastIndex = 0;
+  for (let match = WIKILINK_PATTERN.exec(text); match; match = WIKILINK_PATTERN.exec(text)) {
+    const linkpath = (_a7 = match[1]) == null ? void 0 : _a7.trim();
+    if (!linkpath) continue;
+    const vaultPath = deps.resolveWikilink(linkpath);
+    if (!vaultPath) continue;
+    const subpath = match[2] && match[2].length > 1 ? match[2] : void 0;
+    claim({ kind: "file", index: match.index, text: match[0], absolute: (0, import_terminus_node_bridge11.pathJoin)(deps.vaultRoot, vaultPath), subpath });
+  }
+  URL_PATTERN.lastIndex = 0;
+  for (let match = URL_PATTERN.exec(text); match; match = URL_PATTERN.exec(text)) {
+    const matched = trimTrailingPunctuation(match[0]);
+    if (!matched || overlaps(claimed, match.index, match.index + matched.length)) continue;
+    const href = matched.startsWith("www.") ? `https://${matched}` : matched;
+    claim({ kind: "url", index: match.index, text: matched, href });
+  }
+  FILE_URL_PATTERN.lastIndex = 0;
+  for (let match = FILE_URL_PATTERN.exec(text); match; match = FILE_URL_PATTERN.exec(text)) {
+    const matched = trimTrailingPunctuation(match[0]);
+    if (!matched || overlaps(claimed, match.index, match.index + matched.length)) continue;
+    const path = fileUrlToPath(matched);
+    if (path && deps.exists(path)) claim({ kind: "file", index: match.index, text: matched, absolute: path });
+  }
+  MARKDOWN_TARGET_PATTERN.lastIndex = 0;
+  for (let match = MARKDOWN_TARGET_PATTERN.exec(text); match; match = MARKDOWN_TARGET_PATTERN.exec(text)) {
+    const raw = (_b = match[1]) != null ? _b : "";
+    const index = match.index + 2;
+    if (overlaps(claimed, index, index + raw.length)) continue;
+    const inner = raw.startsWith("<") ? raw.slice(1, -1) : raw;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(inner)) continue;
+    const hash = inner.indexOf("#");
+    const target = hash === -1 ? inner : inner.slice(0, hash);
+    const subpath = hash === -1 || hash === inner.length - 1 ? void 0 : inner.slice(hash);
+    const { path, line } = splitLineSuffix(target.trim());
+    const absolute = path ? resolvePrintedPath(path, deps) : null;
+    if (absolute) claim({ kind: "file", index, text: raw, absolute, line, subpath: subpath && decodePercent(subpath) });
+  }
+  PATH_PATTERN.lastIndex = 0;
+  for (let match = PATH_PATTERN.exec(text); match; match = PATH_PATTERN.exec(text)) {
+    const matched = trimTrailingPunctuation(match[0]);
+    if (!matched) continue;
+    const end = match.index + matched.length;
+    const start = matched.startsWith("@") ? match.index + 1 : match.index;
+    if (overlaps(claimed, start, end)) continue;
+    const { path, line } = splitLineSuffix(text.slice(start, end));
+    const grown = growOverSpaces(text, start, end, deps);
+    if (grown && !overlaps(claimed, grown.start, end)) {
+      const from = text[grown.start] === "@" ? grown.start + 1 : grown.start;
+      claim({ kind: "file", index: from, text: text.slice(from, end), absolute: grown.absolute, line });
+      continue;
+    }
+    const absolute = resolvePrintedPath(path, deps);
+    if (absolute) claim({ kind: "file", index: start, text: text.slice(start, end), absolute, line });
+  }
+  return targets.sort((a, b3) => a.index - b3.index);
+}
+
+// src/terminal/TerminalLinks.ts
 var MAX_WRAPPED_ROWS = 20;
 function readLogicalLine(term, bufferLineNumber) {
   var _a7, _b;
@@ -16433,37 +16597,38 @@ function readLogicalLine(term, bufferLineNumber) {
   while (endRow + 1 < buffer.length && endRow - startRow < MAX_WRAPPED_ROWS && ((_b = buffer.getLine(endRow + 1)) == null ? void 0 : _b.isWrapped)) {
     endRow++;
   }
+  const cols = term.cols;
   let text = "";
+  const firstCell = [];
+  const lastCell = [];
+  let cell;
   for (let row = startRow; row <= endRow; row++) {
     const line = buffer.getLine(row);
     if (!line) return null;
-    text += line.translateToString(false);
+    const rowOffset = (row - startRow) * cols;
+    for (let x = 0; x < line.length; x++) {
+      cell = line.getCell(x, cell);
+      if (!cell) break;
+      const width = cell.getWidth();
+      if (width === 0) continue;
+      const chars = cell.getChars() || " ";
+      for (let i8 = 0; i8 < chars.length; i8++) {
+        firstCell.push(rowOffset + x);
+        lastCell.push(rowOffset + x + width - 1);
+      }
+      text += chars;
+    }
   }
-  return { text, startRow };
+  return { text, startRow, firstCell, lastCell };
 }
-function toBufferRange(startRow, cols, index, length) {
-  const endIndex = index + length - 1;
+function toBufferRange(logical, cols, index, length) {
+  const first = logical.firstCell[index];
+  const last = logical.lastCell[index + length - 1];
+  if (first === void 0 || last === void 0) return null;
   return {
-    start: { x: index % cols + 1, y: startRow + Math.floor(index / cols) + 1 },
-    end: { x: endIndex % cols + 1, y: startRow + Math.floor(endIndex / cols) + 1 }
+    start: { x: first % cols + 1, y: logical.startRow + Math.floor(first / cols) + 1 },
+    end: { x: last % cols + 1, y: logical.startRow + Math.floor(last / cols) + 1 }
   };
-}
-function isAbsolutePath(path) {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
-}
-function parsePathTarget(raw) {
-  const match = /^(.*?):(\d+)(?::\d+)?$/.exec(raw);
-  if (!(match == null ? void 0 : match[1])) return { path: raw };
-  return { path: match[1], line: Number(match[2]) };
-}
-function resolveAbsolutePath(ctx, path) {
-  var _a7, _b;
-  if (path.startsWith("~/")) {
-    const home = (_a7 = (0, import_terminus_node_bridge11.getEnvVar)("HOME")) != null ? _a7 : (0, import_terminus_node_bridge11.getEnvVar)("USERPROFILE");
-    if (home) return (0, import_terminus_node_bridge11.pathJoin)(home, path.slice(2));
-  }
-  if (isAbsolutePath(path)) return path;
-  return (0, import_terminus_node_bridge11.pathJoin)((_b = ctx.getCwd()) != null ? _b : ctx.getVaultBasePath(), path);
 }
 function browserRoots(ctx) {
   const cwd = ctx.getCwd();
@@ -16472,16 +16637,15 @@ function browserRoots(ctx) {
 function pathOpensInTerminusBrowser(ctx, absolute) {
   var _a7;
   if (!isHtmlPath(absolute) || !((_a7 = ctx.terminusBrowser) == null ? void 0 : _a7.call(ctx))) return false;
-  return browserRoots(ctx).some((root) => isServableRelativePath((0, import_terminus_node_bridge11.pathRelative)(root, absolute)));
+  return browserRoots(ctx).some((root) => isServableRelativePath((0, import_terminus_node_bridge12.pathRelative)(root, absolute)));
 }
-async function openPathTarget(ctx, raw, systemBrowser) {
+async function openPathTarget(ctx, target, systemBrowser) {
   var _a7, _b, _c2;
-  const { path, line } = parsePathTarget(raw);
-  const absolute = resolveAbsolutePath(ctx, path);
-  const browser = isHtmlPath(path) ? (_a7 = ctx.terminusBrowser) == null ? void 0 : _a7.call(ctx) : null;
+  const { absolute, label: path, line, subpath } = target;
+  const browser = isHtmlPath(absolute) ? (_a7 = ctx.terminusBrowser) == null ? void 0 : _a7.call(ctx) : null;
   if (browser) {
     if (systemBrowser) {
-      if ((0, import_terminus_node_bridge11.fileExistsSync)(absolute)) openWithSystemDefaultApp(absolute);
+      if ((0, import_terminus_node_bridge12.fileExistsSync)(absolute)) openWithSystemDefaultApp(absolute);
       else new import_obsidian5.Notice(`Terminus: couldn't find ${path}`);
       return;
     }
@@ -16496,17 +16660,18 @@ async function openPathTarget(ctx, raw, systemBrowser) {
       return;
     }
   }
-  const relative = (0, import_terminus_node_bridge11.pathRelative)(ctx.getVaultBasePath(), absolute).replace(/\\/g, "/");
+  const relative = (0, import_terminus_node_bridge12.pathRelative)(ctx.getVaultBasePath(), absolute).replace(/\\/g, "/");
   if (!relative.startsWith("..")) {
     const file = ctx.app.vault.getAbstractFileByPath(relative);
     if (file instanceof import_obsidian5.TFile) {
       const leaf = ctx.app.workspace.getLeaf("tab");
-      await leaf.openFile(file, line === void 0 ? void 0 : { eState: { line: Math.max(0, line - 1) } });
+      const eState = line !== void 0 ? { line: Math.max(0, line - 1) } : subpath !== void 0 ? { subpath } : void 0;
+      await leaf.openFile(file, eState ? { eState } : void 0);
       (_c2 = ctx.onTabOpened) == null ? void 0 : _c2.call(ctx, leaf);
       return;
     }
   }
-  if ((0, import_terminus_node_bridge11.fileExistsSync)(absolute)) {
+  if ((0, import_terminus_node_bridge12.fileExistsSync)(absolute)) {
     openWithSystemDefaultApp(absolute);
     return;
   }
@@ -16536,40 +16701,44 @@ function openUrlTarget(ctx, raw, systemBrowser) {
   }
   window.open(parsed.href, "_blank");
 }
-function findCandidates(ctx, text) {
+function resolverDeps(ctx) {
+  var _a7, _b;
+  const { vault, metadataCache } = ctx.app;
+  return {
+    cwd: ctx.getCwd(),
+    vaultRoot: ctx.getVaultBasePath(),
+    home: (_b = (_a7 = (0, import_terminus_node_bridge12.getEnvVar)("HOME")) != null ? _a7 : (0, import_terminus_node_bridge12.getEnvVar)("USERPROFILE")) != null ? _b : null,
+    exists: import_terminus_node_bridge12.fileExistsSync,
+    isVaultFile: (vaultPath) => vault.getAbstractFileByPath(vaultPath) instanceof import_obsidian5.TFile,
+    // As if written in a note at the vault root: the terminal has no note
+    // of its own to resolve relative to.
+    resolveWikilink: (linkpath) => {
+      var _a8, _b2;
+      return (_b2 = (_a8 = metadataCache.getFirstLinkpathDest(linkpath, "")) == null ? void 0 : _a8.path) != null ? _b2 : null;
+    }
+  };
+}
+function toCandidate(ctx, target) {
   var _a7;
-  const candidates = [];
-  const claimed = [];
-  URL_PATTERN.lastIndex = 0;
-  for (let match = URL_PATTERN.exec(text); match; match = URL_PATTERN.exec(text)) {
-    const matched = trimTrailingPunctuation(match[0]);
-    if (!matched) continue;
-    claimed.push([match.index, match.index + matched.length]);
-    const href = matched.startsWith("www.") ? `https://${matched}` : matched;
-    candidates.push({
-      index: match.index,
-      text: matched,
-      inTerminusBrowser: isAllowedBrowserUrl(href) && !!((_a7 = ctx.terminusBrowser) == null ? void 0 : _a7.call(ctx)),
-      open: (systemBrowser) => openUrlTarget(ctx, matched, systemBrowser)
-    });
+  if (target.kind === "url") {
+    return {
+      index: target.index,
+      text: target.text,
+      inTerminusBrowser: isAllowedBrowserUrl(target.href) && !!((_a7 = ctx.terminusBrowser) == null ? void 0 : _a7.call(ctx)),
+      open: (systemBrowser) => openUrlTarget(ctx, target.href, systemBrowser)
+    };
   }
-  PATH_PATTERN.lastIndex = 0;
-  for (let match = PATH_PATTERN.exec(text); match; match = PATH_PATTERN.exec(text)) {
-    const matched = trimTrailingPunctuation(match[0]);
-    if (!matched) continue;
-    const start = match.index;
-    const end = start + matched.length;
-    if (claimed.some(([from, to]) => start < to && end > from)) continue;
-    const absolute = resolveAbsolutePath(ctx, parsePathTarget(matched).path);
-    if (!(0, import_terminus_node_bridge11.fileExistsSync)(absolute)) continue;
-    candidates.push({
-      index: start,
-      text: matched,
-      inTerminusBrowser: pathOpensInTerminusBrowser(ctx, absolute),
-      open: (systemBrowser) => void openPathTarget(ctx, matched, systemBrowser)
-    });
-  }
-  return candidates;
+  const file = { absolute: target.absolute, label: target.text, line: target.line, subpath: target.subpath };
+  return {
+    index: target.index,
+    text: target.text,
+    inTerminusBrowser: pathOpensInTerminusBrowser(ctx, target.absolute),
+    open: (systemBrowser) => void openPathTarget(ctx, file, systemBrowser)
+  };
+}
+function findCandidates(ctx, text) {
+  const deps = resolverDeps(ctx);
+  return findLinkTargets(text, deps).map((target) => toCandidate(ctx, target));
 }
 var LinkTooltip = class {
   constructor(term) {
@@ -16608,7 +16777,8 @@ function registerTerminalLinks(term, ctx) {
       }
       const links = [];
       for (const candidate of findCandidates(ctx, logical.text)) {
-        const range = toBufferRange(logical.startRow, term.cols, candidate.index, candidate.text.length);
+        const range = toBufferRange(logical, term.cols, candidate.index, candidate.text.length);
+        if (!range) continue;
         if (bufferLineNumber < range.start.y || bufferLineNumber > range.end.y) continue;
         links.push({
           range,
@@ -16632,10 +16802,42 @@ function registerTerminalLinks(term, ctx) {
       callback(links.length > 0 ? links : void 0);
     }
   });
+  term.options.linkHandler = osc8LinkHandler(ctx, tooltip);
   return {
     dispose() {
       tooltip.hide();
       provider.dispose();
+      term.options.linkHandler = null;
+    }
+  };
+}
+function osc8LinkHandler(ctx, tooltip) {
+  const open = (uri, systemBrowser) => {
+    if (/^https?:\/\//i.test(uri)) {
+      openUrlTarget(ctx, uri, systemBrowser);
+      return;
+    }
+    const path = fileUrlToPath(uri);
+    if (path === null) return;
+    if (!(0, import_terminus_node_bridge12.fileExistsSync)(path)) {
+      new import_obsidian5.Notice(`Terminus: couldn't find ${path}`);
+      return;
+    }
+    void openPathTarget(ctx, { absolute: path, label: path }, systemBrowser);
+  };
+  return {
+    allowNonHttpProtocols: true,
+    activate(event, uri) {
+      if (!event.metaKey && !event.ctrlKey) return;
+      tooltip.hide();
+      open(uri, event.shiftKey);
+    },
+    hover(event, uri) {
+      if (!/^https?:\/\//i.test(uri) && fileUrlToPath(uri) === null) return;
+      tooltip.show(event, `${MODIFIER_LABEL} + click to open`);
+    },
+    leave() {
+      tooltip.hide();
     }
   };
 }
@@ -16891,7 +17093,7 @@ var RenameTerminalModal = class _RenameTerminalModal extends import_obsidian7.Mo
 };
 
 // src/server/shellWrites.ts
-var import_terminus_node_bridge12 = __toESM(require_dist());
+var import_terminus_node_bridge13 = __toESM(require_dist());
 var WRITING_COMMANDS = /* @__PURE__ */ new Set(["tee", "cp", "mv", "touch", "rm", "sed", "perl", "truncate", "install", "dd"]);
 var WRITE_REDIRECT = /^(?:[0-9]*|&)>>?\|?$/;
 var NOT_A_FILE = /^\/(?:dev|proc|sys)\//;
@@ -16984,9 +17186,9 @@ function resolveTarget(word, cwd, home) {
   let path = word;
   if (path === "~" || path.startsWith("~/")) {
     if (!home) return null;
-    path = path === "~" ? home : (0, import_terminus_node_bridge12.pathJoin)(home, path.slice(2));
+    path = path === "~" ? home : (0, import_terminus_node_bridge13.pathJoin)(home, path.slice(2));
   }
-  const absolute = ABSOLUTE.test(path) ? (0, import_terminus_node_bridge12.pathJoin)(path) : (0, import_terminus_node_bridge12.pathJoin)(cwd, path);
+  const absolute = ABSOLUTE.test(path) ? (0, import_terminus_node_bridge13.pathJoin)(path) : (0, import_terminus_node_bridge13.pathJoin)(cwd, path);
   if (NOT_A_FILE.test(absolute)) return null;
   return absolute;
 }
@@ -17054,10 +17256,10 @@ function parseShellWriteTargets(command, cwd, home) {
 }
 
 // src/git/gitBranch.ts
-var import_terminus_node_bridge13 = __toESM(require_dist());
+var import_terminus_node_bridge14 = __toESM(require_dist());
 async function getGitBranch(cwd) {
   try {
-    const { stdout } = await (0, import_terminus_node_bridge13.execFileText)("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, maxBuffer: 64 * 1024 });
+    const { stdout } = await (0, import_terminus_node_bridge14.execFileText)("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, maxBuffer: 64 * 1024 });
     const branch = stdout.trim();
     return branch && branch !== "HEAD" ? branch : null;
   } catch (e) {
@@ -17066,12 +17268,12 @@ async function getGitBranch(cwd) {
 }
 
 // src/git/gitStatus.ts
-var import_terminus_node_bridge14 = __toESM(require_dist());
+var import_terminus_node_bridge15 = __toESM(require_dist());
 async function readGitStatus(cwd) {
   try {
-    const { stdout: cdup } = await (0, import_terminus_node_bridge14.execFileText)("git", ["rev-parse", "--show-cdup"], { cwd, maxBuffer: 64 * 1024 });
-    const root = (0, import_terminus_node_bridge14.pathJoin)(cwd, cdup.trim());
-    const { stdout } = await (0, import_terminus_node_bridge14.execFileText)("git", ["status", "--porcelain", "-z", "-uall"], { cwd, maxBuffer: 4 * 1024 * 1024 });
+    const { stdout: cdup } = await (0, import_terminus_node_bridge15.execFileText)("git", ["rev-parse", "--show-cdup"], { cwd, maxBuffer: 64 * 1024 });
+    const root = (0, import_terminus_node_bridge15.pathJoin)(cwd, cdup.trim());
+    const { stdout } = await (0, import_terminus_node_bridge15.execFileText)("git", ["status", "--porcelain", "-z", "-uall"], { cwd, maxBuffer: 4 * 1024 * 1024 });
     return { root, entries: parsePorcelainZ(stdout, root) };
   } catch (e) {
     return null;
@@ -17088,10 +17290,10 @@ function changedSince(before, after) {
 }
 var MAX_BASELINE_CHARS = 2 * 1024 * 1024;
 async function readGitFileAtHead(root, filePath) {
-  const relative = (0, import_terminus_node_bridge14.pathRelative)(root, filePath).split("\\").join("/");
+  const relative = (0, import_terminus_node_bridge15.pathRelative)(root, filePath).split("\\").join("/");
   if (!relative || relative.startsWith("..")) return null;
   try {
-    const { stdout } = await (0, import_terminus_node_bridge14.execFileText)("git", ["show", `HEAD:${relative}`], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await (0, import_terminus_node_bridge15.execFileText)("git", ["show", `HEAD:${relative}`], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
     if (stdout.includes("\0") || stdout.length > MAX_BASELINE_CHARS) return null;
     return stdout;
   } catch (e) {
@@ -17120,7 +17322,7 @@ function parsePorcelainZ(stdout, root) {
     const status = field.slice(0, 2);
     const path = field.slice(3);
     if (!path) continue;
-    entries.set((0, import_terminus_node_bridge14.pathJoin)(root, path), status);
+    entries.set((0, import_terminus_node_bridge15.pathJoin)(root, path), status);
     if (status.includes("R") || status.includes("C")) i8++;
   }
   return entries;
@@ -17128,7 +17330,7 @@ function parsePorcelainZ(stdout, root) {
 
 // src/groups/groupMenus.ts
 var import_obsidian10 = require("obsidian");
-var import_terminus_node_bridge15 = __toESM(require_dist());
+var import_terminus_node_bridge16 = __toESM(require_dist());
 
 // src/groups/groupNaming.ts
 var STRENGTH = { placeholder: 0, folder: 1, branch: 2, prompt: 3, claude: 4, note: 5, user: 6 };
@@ -17773,7 +17975,7 @@ var SnoozeModal = class extends import_obsidian10.SuggestModal {
 };
 function setGroupFolder(plugin, groupId, folder) {
   plugin.groupStore.setFolder(groupId, folder);
-  const relative = folder ? (0, import_terminus_node_bridge15.pathRelative)(plugin.getVaultBasePath(), folder) : null;
+  const relative = folder ? (0, import_terminus_node_bridge16.pathRelative)(plugin.getVaultBasePath(), folder) : null;
   plugin.groupStore.autoName(groupId, titleFromFolder(relative), "folder");
 }
 function moveTabCommand(plugin, leaf) {
@@ -17819,7 +18021,7 @@ var FolderSuggestModal = class extends import_obsidian10.FuzzySuggestModal {
     return folder.isRoot() ? "/ (vault)" : folder.path;
   }
   onChooseItem(folder) {
-    this.onPick(folder.isRoot() ? null : (0, import_terminus_node_bridge15.pathJoin)(this.plugin.getVaultBasePath(), folder.path));
+    this.onPick(folder.isRoot() ? null : (0, import_terminus_node_bridge16.pathJoin)(this.plugin.getVaultBasePath(), folder.path));
   }
 };
 
@@ -17944,7 +18146,7 @@ function optionalChoice(params, key, choices, fallback) {
 }
 
 // src/agentApi/skill.ts
-var import_terminus_node_bridge16 = __toESM(require_dist());
+var import_terminus_node_bridge17 = __toESM(require_dist());
 var MARKER = "<!-- Written by the Terminus plugin. Turning off agent control removes this file. -->";
 function skillMarkdown(browser, proactive = false, maxHelpers = 4) {
   return SKILL_MD.replace("{{DESCRIPTION_BROWSER}}", browser ? DESCRIPTION_BROWSER : "").replace("{{DESCRIPTION_PROACTIVE}}", proactive ? DESCRIPTION_PROACTIVE : "").replace("{{HELPERS}}", proactive ? HELPERS_PROACTIVE : HELPERS_ASKED).replace("{{PROACTIVE}}\n", proactive ? PROACTIVE_SECTION.replace("{{MAX_HELPERS}}", helperCount(maxHelpers)).replace("{{BROWSER_FIT}}", browser ? BROWSER_FIT : "") : "").replace("{{BROWSER}}\n", browser ? BROWSER_SECTION : "");
@@ -18084,20 +18286,20 @@ Notify only for something the user would want to be interrupted for.
 Terminus won't start anything with permission checks bypassed. A terminal you opened can't open more, or run commands in a terminal the user opened; that holds across restarts too. Opens, runs, prompts and delegations are rate-limited.
 `;
 function skillPath(vaultBasePath) {
-  return (0, import_terminus_node_bridge16.pathJoin)(vaultBasePath, ".claude", "skills", "terminus", "SKILL.md");
+  return (0, import_terminus_node_bridge17.pathJoin)(vaultBasePath, ".claude", "skills", "terminus", "SKILL.md");
 }
 async function provisionSkill(vaultBasePath, enabled, browser, proactive, maxHelpers) {
   const path = skillPath(vaultBasePath);
-  const existing = await (0, import_terminus_node_bridge16.readTextFileIfExists)(path);
+  const existing = await (0, import_terminus_node_bridge17.readTextFileIfExists)(path);
   if (!enabled) {
-    if (existing == null ? void 0 : existing.includes(MARKER)) await (0, import_terminus_node_bridge16.deleteFileIfExists)(path);
+    if (existing == null ? void 0 : existing.includes(MARKER)) await (0, import_terminus_node_bridge17.deleteFileIfExists)(path);
     return;
   }
   if (existing !== null && !existing.includes(MARKER)) return;
   const content = skillMarkdown(browser, proactive, maxHelpers);
   if (existing === content) return;
-  await (0, import_terminus_node_bridge16.makeDirRecursive)((0, import_terminus_node_bridge16.pathJoin)(vaultBasePath, ".claude", "skills", "terminus"));
-  await (0, import_terminus_node_bridge16.writeTextFile)(path, content);
+  await (0, import_terminus_node_bridge17.makeDirRecursive)((0, import_terminus_node_bridge17.pathJoin)(vaultBasePath, ".claude", "skills", "terminus"));
+  await (0, import_terminus_node_bridge17.writeTextFile)(path, content);
 }
 
 // src/views/TerminalView.ts
@@ -18260,7 +18462,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
      *  turn or session ends in case one never arrives (an interrupted command,
      *  or a hook that timed out). */
     this.shellSnapshots = /* @__PURE__ */ new Map();
-    this.token = (0, import_terminus_node_bridge17.randomHex)(16);
+    this.token = (0, import_terminus_node_bridge18.randomHex)(16);
     this.terminalNumber = plugin.allocateTerminalNumber();
   }
   getViewType() {
@@ -18465,7 +18667,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     this.activityFiles.add(filePath);
     const names = [...this.activityFiles];
     const only = names.length === 1 ? names[0] : void 0;
-    const label = only ? middleTruncate((0, import_terminus_node_bridge17.pathBasename)(only)) : `${names.length} files`;
+    const label = only ? middleTruncate((0, import_terminus_node_bridge18.pathBasename)(only)) : `${names.length} files`;
     this.activityLabelEl.setText(label);
     this.activityEl.setAttribute("aria-label", names.join("\n"));
     this.activityEl.addClass("is-active");
@@ -18929,7 +19131,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     const vaultPath = uriPath != null ? uriPath : text;
     const resolved = (_b = this.app.vault.getAbstractFileByPath(vaultPath)) != null ? _b : this.app.metadataCache.getFirstLinkpathDest(vaultPath, "");
     if (resolved) {
-      (_c2 = this.pty) == null ? void 0 : _c2.write(shellQuoteIfNeeded((0, import_terminus_node_bridge17.pathJoin)(this.plugin.getVaultBasePath(), resolved.path)));
+      (_c2 = this.pty) == null ? void 0 : _c2.write(shellQuoteIfNeeded((0, import_terminus_node_bridge18.pathJoin)(this.plugin.getVaultBasePath(), resolved.path)));
       return;
     }
     if (uriPath) {
@@ -19149,10 +19351,10 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     var _a7, _b, _c2, _d;
     const pythonBin = await this.plugin.getPython3Bin();
     const shell2 = this.plugin.getUserShell();
-    const resourcesDir = (0, import_terminus_node_bridge17.pathJoin)(this.plugin.getPluginDir(), "resources");
-    const helperPath = (0, import_terminus_node_bridge17.pathJoin)(resourcesDir, "pty_helper.py");
+    const resourcesDir = (0, import_terminus_node_bridge18.pathJoin)(this.plugin.getPluginDir(), "resources");
+    const helperPath = (0, import_terminus_node_bridge18.pathJoin)(resourcesDir, "pty_helper.py");
     const port = this.plugin.reviewServer.getPort();
-    const restoredCwdStillExists = this.restoredCwd && (0, import_terminus_node_bridge17.fileExistsSync)(this.restoredCwd);
+    const restoredCwdStillExists = this.restoredCwd && (0, import_terminus_node_bridge18.fileExistsSync)(this.restoredCwd);
     const cwd = restoredCwdStillExists ? this.restoredCwd : this.plugin.getVaultBasePath();
     this.spawnCwd = cwd;
     this.pty = new PtyProcess({
@@ -19163,24 +19365,24 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
       cols: (_b = (_a7 = this.term) == null ? void 0 : _a7.cols) != null ? _b : 80,
       rows: (_d = (_c2 = this.term) == null ? void 0 : _c2.rows) != null ? _d : 24,
       env: {
-        ...withoutInheritedClaudeSession((0, import_terminus_node_bridge17.getAllEnvVars)()),
+        ...withoutInheritedClaudeSession((0, import_terminus_node_bridge18.getAllEnvVars)()),
         TERM: "xterm-256color",
         TERMINUS_HOOK_PORT: String(port),
         TERMINUS_HOOK_TOKEN: this.token,
         // The agent API's command-line client and this terminal's public id
         // (see agentApi/). Always set; the API itself refuses while agent
         // control is off.
-        TERMINUS_CLI: (0, import_terminus_node_bridge17.pathJoin)(resourcesDir, "terminus"),
+        TERMINUS_CLI: (0, import_terminus_node_bridge18.pathJoin)(resourcesDir, "terminus"),
         TERMINUS_PYTHON: pythonBin,
         TERMINUS_TERMINAL_ID: this.publicId,
         // Our hooks as a settings file, which the shell integration's
         // `claude` wrapper passes with --settings, so a Claude started in a
         // folder outside the vault reports to this terminal too.
-        TERMINUS_HOOK_SETTINGS: (0, import_terminus_node_bridge17.pathJoin)(this.plugin.getPluginDir(), HOOK_SETTINGS_FILE),
+        TERMINUS_HOOK_SETTINGS: (0, import_terminus_node_bridge18.pathJoin)(this.plugin.getPluginDir(), HOOK_SETTINGS_FILE),
         ...getShellIntegrationEnv(shell2, resourcesDir)
       }
     });
-    this.pty.on("data", (chunk) => this.writeToTerminal((0, import_terminus_node_bridge17.bufferToBytes)(chunk)));
+    this.pty.on("data", (chunk) => this.writeToTerminal((0, import_terminus_node_bridge18.bufferToBytes)(chunk)));
     this.pty.on("stderr", (text) => new import_obsidian11.Notice(`Terminus: ${text.trim()}`));
     this.pty.on("error", (err) => new import_obsidian11.Notice(`Terminus: PTY error: ${errorMessage2(err)}`));
     this.pty.on("exit", ({ code }) => {
@@ -19211,7 +19413,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
     this.resumeOnStart = false;
     const resume = resumeCommand(this.claudeSession.id);
     const { cwd } = this.claudeSession;
-    if (!resume || !(0, import_terminus_node_bridge17.fileExistsSync)(cwd)) return false;
+    if (!resume || !(0, import_terminus_node_bridge18.fileExistsSync)(cwd)) return false;
     const command = cwd === this.spawnCwd ? resume : `cd ${shellQuoteIfNeeded(cwd)} && ${resume}`;
     const group = this.groupIdValue ? this.plugin.groupStore.get(this.groupIdValue) : void 0;
     if (group && !isOpenGroup(group)) {
@@ -19334,7 +19536,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
   async onShellCommand(payload) {
     var _a7;
     if (payload.hook_event_name === "PreToolUse") {
-      const targets = parseShellWriteTargets(payload.tool_input.command, payload.cwd, (0, import_terminus_node_bridge17.getEnvVar)("HOME"));
+      const targets = parseShellWriteTargets(payload.tool_input.command, payload.cwd, (0, import_terminus_node_bridge18.getEnvVar)("HOME"));
       if (targets.length === 0) return;
       const snapshots2 = await Promise.all(
         targets.map(async (filePath) => ({ filePath, text: await readReviewableText(filePath) }))
@@ -19408,7 +19610,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
    *  (first oldText vs latest newText) so a multi-edit turn is checked as a
    *  whole, not edit-by-edit. */
   async checkBacklinkBreakage(absoluteFilePath) {
-    const relPath = (0, import_terminus_node_bridge17.pathRelative)(this.plugin.getVaultBasePath(), absoluteFilePath);
+    const relPath = (0, import_terminus_node_bridge18.pathRelative)(this.plugin.getVaultBasePath(), absoluteFilePath);
     const file = this.app.vault.getAbstractFileByPath(relPath);
     if (!(file instanceof import_obsidian11.TFile)) return;
     const merged = this.plugin.pendingChangesStore.get(absoluteFilePath);
@@ -19421,7 +19623,7 @@ var MAX_REVIEWABLE_CHARS = 2 * 1024 * 1024;
 async function readReviewableText(filePath) {
   let text;
   try {
-    text = await (0, import_terminus_node_bridge17.readTextFileIfExists)(filePath);
+    text = await (0, import_terminus_node_bridge18.readTextFileIfExists)(filePath);
   } catch (e) {
     return void 0;
   }
@@ -19439,7 +19641,7 @@ function sessionIdentity(payload) {
 var import_obsidian19 = require("obsidian");
 
 // src/state/PendingChangesStore.ts
-var import_terminus_node_bridge18 = __toESM(require_dist());
+var import_terminus_node_bridge19 = __toESM(require_dist());
 
 // node_modules/diff/libesm/diff/base.js
 var Diff = class {
@@ -20210,9 +20412,9 @@ var PendingChangesStore = class extends TypedEmitter {
     const newOldText = diff.oldText.slice(0, hunk.oldStart) + chosen + diff.oldText.slice(hunk.oldEnd);
     const newNewText = diff.newText.slice(0, hunk.newStart) + chosen + diff.newText.slice(hunk.newEnd);
     if (!diff.existedBefore && newOldText === "") {
-      await (0, import_terminus_node_bridge18.deleteFileIfExists)(diff.filePath);
+      await (0, import_terminus_node_bridge19.deleteFileIfExists)(diff.filePath);
     } else {
-      await (0, import_terminus_node_bridge18.writeTextFile)(diff.filePath, newOldText);
+      await (0, import_terminus_node_bridge19.writeTextFile)(diff.filePath, newOldText);
     }
     entry.change = {
       ...entry.change,
@@ -20263,13 +20465,13 @@ var PendingChangesStore = class extends TypedEmitter {
   }
   async applyOldState(diff) {
     if (!diff.existedBefore) {
-      await (0, import_terminus_node_bridge18.deleteFileIfExists)(diff.filePath);
+      await (0, import_terminus_node_bridge19.deleteFileIfExists)(diff.filePath);
       return;
     }
-    await (0, import_terminus_node_bridge18.writeTextFile)(diff.filePath, diff.revertText);
+    await (0, import_terminus_node_bridge19.writeTextFile)(diff.filePath, diff.revertText);
   }
   async applyNewState(diff) {
-    await (0, import_terminus_node_bridge18.writeTextFile)(diff.filePath, diff.newText);
+    await (0, import_terminus_node_bridge19.writeTextFile)(diff.filePath, diff.newText);
   }
 };
 
@@ -20410,11 +20612,11 @@ function renderDiffLine(container, line) {
 
 // src/views/changeRows.ts
 var import_obsidian18 = require("obsidian");
-var import_terminus_node_bridge25 = __toESM(require_dist());
+var import_terminus_node_bridge26 = __toESM(require_dist());
 
 // src/editor/openWithDiff.ts
 var import_obsidian13 = require("obsidian");
-var import_terminus_node_bridge20 = __toESM(require_dist());
+var import_terminus_node_bridge21 = __toESM(require_dist());
 
 // src/editor/inlineDiff.ts
 var import_state = require("@codemirror/state");
@@ -20518,7 +20720,7 @@ function buildDecorations(state, overlay) {
 }
 
 // src/modals/collisions.ts
-var import_terminus_node_bridge19 = __toESM(require_dist());
+var import_terminus_node_bridge20 = __toESM(require_dist());
 
 // src/modals/ConfirmModal.ts
 var import_obsidian12 = require("obsidian");
@@ -20589,12 +20791,12 @@ async function confirmCollisionReject(app, changes, scope = "file") {
     const change = collided[0];
     const first = (_b = (_a7 = change.contributors[0]) == null ? void 0 : _a7.label) != null ? _b : change.panelLabel;
     const others = joinNames(laterContributors(change));
-    const file = (0, import_terminus_node_bridge19.pathBasename)(change.diff.filePath);
+    const file = (0, import_terminus_node_bridge20.pathBasename)(change.diff.filePath);
     const message = scope === "hunk" ? `${others} also edited ${file} after ${first}. Rejecting this change restores its lines to how they were before ${first}'s first edit, which may undo ${others}'s edits too.` : `${others} also edited this file after ${first}. Rejecting restores it to how it was before ${first}'s first edit, which undoes ${others}'s edits too.`;
     return ConfirmModal.confirm(app, scope === "hunk" ? "Reject this change?" : `Reject ${file}?`, message, "Reject");
   }
   const SHOWN = 3;
-  const listed = collided.slice(0, SHOWN).map((c) => `${(0, import_terminus_node_bridge19.pathBasename)(c.diff.filePath)} (${joinNames(laterContributors(c))})`).join(", ");
+  const listed = collided.slice(0, SHOWN).map((c) => `${(0, import_terminus_node_bridge20.pathBasename)(c.diff.filePath)} (${joinNames(laterContributors(c))})`).join(", ");
   const more = collided.length > SHOWN ? ` and ${collided.length - SHOWN} more` : "";
   const count = changes.length;
   return ConfirmModal.confirm(
@@ -20609,7 +20811,7 @@ async function confirmCollisionHunkAccept(app, change, remaining) {
   if (!hasCollision(change) || remaining < 2) return true;
   const first = (_b = (_a7 = change.contributors[0]) == null ? void 0 : _a7.label) != null ? _b : change.panelLabel;
   const others = joinNames(laterContributors(change));
-  const file = (0, import_terminus_node_bridge19.pathBasename)(change.diff.filePath);
+  const file = (0, import_terminus_node_bridge20.pathBasename)(change.diff.filePath);
   const rest = remaining - 1;
   return ConfirmModal.confirm(
     app,
@@ -20654,7 +20856,7 @@ function diffBaselines(change) {
 async function openChangedFile(plugin, change) {
   var _a7, _b, _c2;
   const { app } = plugin;
-  const relPath = (0, import_terminus_node_bridge20.pathRelative)(plugin.getVaultBasePath(), change.diff.filePath);
+  const relPath = (0, import_terminus_node_bridge21.pathRelative)(plugin.getVaultBasePath(), change.diff.filePath);
   const file = relPath.startsWith("..") ? null : app.vault.getAbstractFileByPath(relPath);
   if (!(file instanceof import_obsidian13.TFile)) {
     openOutsideObsidian(change.diff.filePath);
@@ -20678,7 +20880,7 @@ async function openChangedFile(plugin, change) {
     const current = (_a8 = store.get(change.id)) != null ? _a8 : change;
     if (!accepted && !await confirmCollisionReject(plugin.app, [current])) return;
     store.resolveItem(change.id, accepted).catch((err) => {
-      new import_obsidian13.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge20.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
+      new import_obsidian13.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge21.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
     });
   };
   cm.dispatch({
@@ -20704,7 +20906,7 @@ function findFirstHunkLine(change) {
 }
 async function openFileAtPath(plugin, absolutePath) {
   const { app } = plugin;
-  const relPath = (0, import_terminus_node_bridge20.pathRelative)(plugin.getVaultBasePath(), absolutePath);
+  const relPath = (0, import_terminus_node_bridge21.pathRelative)(plugin.getVaultBasePath(), absolutePath);
   const file = relPath.startsWith("..") ? null : app.vault.getAbstractFileByPath(relPath);
   if (!(file instanceof import_obsidian13.TFile)) {
     openOutsideObsidian(absolutePath);
@@ -20713,8 +20915,8 @@ async function openFileAtPath(plugin, absolutePath) {
   await app.workspace.getLeaf(true).openFile(file);
 }
 function openOutsideObsidian(absolutePath) {
-  if (!(0, import_terminus_node_bridge20.fileExistsSync)(absolutePath)) {
-    new import_obsidian13.Notice(`Terminus: couldn't find ${(0, import_terminus_node_bridge20.pathBasename)(absolutePath)} on disk.`);
+  if (!(0, import_terminus_node_bridge21.fileExistsSync)(absolutePath)) {
+    new import_obsidian13.Notice(`Terminus: couldn't find ${(0, import_terminus_node_bridge21.pathBasename)(absolutePath)} on disk.`);
     return;
   }
   openWithSystemDefaultApp(absolutePath);
@@ -20722,11 +20924,11 @@ function openOutsideObsidian(absolutePath) {
 
 // src/views/DiffSplitView.ts
 var import_obsidian15 = require("obsidian");
-var import_terminus_node_bridge22 = __toESM(require_dist());
+var import_terminus_node_bridge23 = __toESM(require_dist());
 
 // src/diff/renderSplitDiff.ts
 var import_obsidian14 = require("obsidian");
-var import_terminus_node_bridge21 = __toESM(require_dist());
+var import_terminus_node_bridge22 = __toESM(require_dist());
 var EDGE = 4;
 var MIN_HIDDEN_TO_TRUNCATE = 4;
 function renderSplitDiffBody(container, app, store, change, comments, compare) {
@@ -20868,7 +21070,7 @@ function renderHunkControls(container, hunk, change, app, store, comments, lines
       await store.resolveHunk(change.id, hunk.index, accepted);
       return true;
     } catch (err) {
-      new import_obsidian14.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} this change in ${(0, import_terminus_node_bridge21.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
+      new import_obsidian14.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} this change in ${(0, import_terminus_node_bridge22.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`);
       return false;
     }
   };
@@ -21000,7 +21202,7 @@ var DiffSplitView = class extends import_obsidian15.ItemView {
         return;
       }
       const header = container.createDiv({ cls: "terminus-split-diff-header" });
-      header.createSpan({ cls: "terminus-split-diff-title", text: (0, import_terminus_node_bridge22.pathBasename)(change.diff.filePath) });
+      header.createSpan({ cls: "terminus-split-diff-title", text: (0, import_terminus_node_bridge23.pathBasename)(change.diff.filePath) });
       if (change.editCount > 1) {
         header.createSpan({ cls: "terminus-pending-edit-count", text: `${change.editCount} edits` });
       }
@@ -21051,7 +21253,7 @@ var DiffSplitView = class extends import_obsidian15.ItemView {
     return (_c2 = (_b = (_a7 = this.plugin.pendingChangesStore.get(this.changeId)) == null ? void 0 : _a7.contributors[0]) == null ? void 0 : _b.token) != null ? _c2 : null;
   }
   getDisplayText() {
-    return this.changeId ? `Diff: ${(0, import_terminus_node_bridge22.pathBasename)(this.changeId)}` : "Split Diff";
+    return this.changeId ? `Diff: ${(0, import_terminus_node_bridge23.pathBasename)(this.changeId)}` : "Split Diff";
   }
   getIcon() {
     return "diff";
@@ -21088,7 +21290,7 @@ async function openDiffSplitView(plugin, changeId) {
 
 // src/modals/ActionLogModal.ts
 var import_obsidian16 = require("obsidian");
-var import_terminus_node_bridge23 = __toESM(require_dist());
+var import_terminus_node_bridge24 = __toESM(require_dist());
 var ActionLogModal = class extends import_obsidian16.Modal {
   constructor(app, actionLog) {
     super(app);
@@ -21128,7 +21330,7 @@ var ActionLogModal = class extends import_obsidian16.Modal {
       cls: entry.accepted ? "terminus-diff-stat-add" : "terminus-diff-stat-remove",
       text: entry.accepted ? "Kept" : "Reverted"
     });
-    row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge23.pathBasename)(entry.filePath) });
+    row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge24.pathBasename)(entry.filePath) });
     row.createSpan({
       cls: "terminus-pending-edit-count",
       text: `+${entry.added} -${entry.removed}${entry.editCount > 1 ? ` \xB7 ${entry.editCount} edits` : ""}`
@@ -21138,12 +21340,12 @@ var ActionLogModal = class extends import_obsidian16.Modal {
 };
 
 // src/git/gitDiff.ts
-var import_terminus_node_bridge24 = __toESM(require_dist());
+var import_terminus_node_bridge25 = __toESM(require_dist());
 async function getGitHeadContent(vaultBasePath, absoluteFilePath) {
-  const relPath = (0, import_terminus_node_bridge24.pathRelative)(vaultBasePath, absoluteFilePath);
+  const relPath = (0, import_terminus_node_bridge25.pathRelative)(vaultBasePath, absoluteFilePath);
   if (relPath.startsWith("..")) return null;
   try {
-    const { stdout } = await (0, import_terminus_node_bridge24.execFileText)("git", ["show", `HEAD:${relPath}`], {
+    const { stdout } = await (0, import_terminus_node_bridge25.execFileText)("git", ["show", `HEAD:${relPath}`], {
       cwd: vaultBasePath,
       maxBuffer: 10 * 1024 * 1024
     });
@@ -21223,7 +21425,7 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
   const chevron = summary.createSpan({ cls: "terminus-pending-chevron", text: "\u25B8" });
   const info = summary.createDiv({ cls: "terminus-pending-info" });
   const nameRow = info.createDiv({ cls: "terminus-pending-filename-row" });
-  nameRow.createSpan({ cls: "terminus-pending-filename", text: (0, import_terminus_node_bridge25.pathBasename)(change.diff.filePath) });
+  nameRow.createSpan({ cls: "terminus-pending-filename", text: (0, import_terminus_node_bridge26.pathBasename)(change.diff.filePath) });
   const editCountBadge = () => {
     if (change.editCount > 1) {
       nameRow.createSpan({ cls: "terminus-pending-edit-count", text: `${change.editCount} edits` });
@@ -21234,8 +21436,8 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
   statsEl.createSpan({ cls: "terminus-diff-stat-add", text: `+${stats.added}` });
   statsEl.createSpan({ cls: "terminus-diff-stat-remove", text: `-${stats.removed}` });
   if (!inbox) editCountBadge();
-  const vaultName = (0, import_terminus_node_bridge25.pathBasename)(ctx.plugin.getVaultBasePath());
-  const relativePath = (0, import_terminus_node_bridge25.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
+  const vaultName = (0, import_terminus_node_bridge26.pathBasename)(ctx.plugin.getVaultBasePath());
+  const relativePath = (0, import_terminus_node_bridge26.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
   if (!inbox) {
     info.createDiv({ cls: "terminus-pending-path", text: `${vaultName}/${relativePath}` });
   } else {
@@ -21277,7 +21479,7 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
     if (!accepted && !await confirmCollisionReject(ctx.plugin.app, [change])) return;
     ctx.plugin.pendingChangesStore.resolveItem(change.id, accepted).catch((err) => {
       new import_obsidian18.Notice(
-        `Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge25.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`
+        `Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge26.pathBasename)(change.diff.filePath)}: ${errorMessage2(err)}`
       );
     });
   };
@@ -21349,7 +21551,7 @@ function renderRowBody(ctx, body, change) {
     const list = warning.createEl("ul");
     for (const link of change.brokenBacklinks) {
       list.createEl("li", {
-        text: `${(0, import_terminus_node_bridge25.pathBasename)(link.sourceFile)} \u2192 #${link.isBlock ? "^" : ""}${link.fragment}`
+        text: `${(0, import_terminus_node_bridge26.pathBasename)(link.sourceFile)} \u2192 #${link.isBlock ? "^" : ""}${link.fragment}`
       });
     }
   }
@@ -21377,7 +21579,7 @@ function renderRowBody(ctx, body, change) {
     activate(1);
     if (previewRendered) return;
     previewRendered = true;
-    const relPath = (0, import_terminus_node_bridge25.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
+    const relPath = (0, import_terminus_node_bridge26.pathRelative)(ctx.plugin.getVaultBasePath(), change.diff.filePath);
     void import_obsidian18.MarkdownRenderer.render(ctx.plugin.app, change.diff.newText, previewContainer, relPath, ctx.component);
   });
   gitBtn.addEventListener("click", () => {
@@ -21432,7 +21634,7 @@ function renderHistoryRow(ctx, list, item) {
     cls: item.accepted ? "terminus-diff-stat-add" : "terminus-diff-stat-remove",
     text: item.accepted ? "Kept" : "Reverted"
   });
-  row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge25.pathBasename)(item.diff.filePath) });
+  row.createSpan({ cls: "terminus-history-filename", text: (0, import_terminus_node_bridge26.pathBasename)(item.diff.filePath) });
   row.createEl("button", { text: "Undo", cls: "terminus-btn-ghost-accent" }).addEventListener("click", () => {
     ctx.plugin.pendingChangesStore.undo(item.historyId).catch((err) => {
       new import_obsidian18.Notice(`Terminus: failed to undo: ${errorMessage2(err)}`);
@@ -21443,7 +21645,7 @@ function renderShellChangeRows(ctx, container, changes) {
   const list = container.createDiv({ cls: "terminus-inbox-shell-list" });
   const base = ctx.plugin.getVaultBasePath();
   for (const change of changes) {
-    const relative = (0, import_terminus_node_bridge25.pathRelative)(base, change.filePath);
+    const relative = (0, import_terminus_node_bridge26.pathRelative)(base, change.filePath);
     const path = relative.startsWith("..") ? change.filePath : relative;
     const row = list.createDiv({ cls: "terminus-inbox-shell-row" });
     row.createSpan({ cls: "terminus-inbox-shell-path", text: path, attr: { title: change.filePath } });
@@ -22180,7 +22382,7 @@ function reviewIcon(parent, name, cls) {
 
 // src/review/noteReview.ts
 var import_obsidian21 = require("obsidian");
-var import_terminus_node_bridge26 = __toESM(require_dist());
+var import_terminus_node_bridge27 = __toESM(require_dist());
 
 // src/claude/feedbackPrompt.ts
 var INTENT_FOR_CLAUDE = {
@@ -22382,7 +22584,7 @@ var NoteReview = class {
       if (intent === "keep") this.plugin.noteKeeps.add({ filePath: selection.filePath, text: selection.text, line: selection.lines.start, reason: text });
       const prompt = composeFeedbackPrompt([draft], () => selection.shownPath);
       this.close();
-      void this.plugin.startClaudeWith(prompt, `Review \xB7 ${(0, import_terminus_node_bridge26.pathBasename)(selection.shownPath)}`).then((terminal) => {
+      void this.plugin.startClaudeWith(prompt, `Review \xB7 ${(0, import_terminus_node_bridge27.pathBasename)(selection.shownPath)}`).then((terminal) => {
         new import_obsidian21.Notice(terminal ? `Terminus: started ${terminal.getDisplayText()} with your comment typed in. Press Enter to send it.` : "Terminus: couldn't open a new terminal");
       });
     };
@@ -22402,7 +22604,7 @@ var NoteReview = class {
     const to = editor.getCursor("to");
     const endLine = to.ch === 0 && to.line > from.line ? to.line - 1 : to.line;
     return {
-      filePath: (0, import_terminus_node_bridge26.pathJoin)(this.plugin.getVaultBasePath(), file.path),
+      filePath: (0, import_terminus_node_bridge27.pathJoin)(this.plugin.getVaultBasePath(), file.path),
       shownPath: file.path,
       lines: { start: from.line + 1, end: endLine + 1 },
       text
@@ -22454,7 +22656,7 @@ var NoteReview = class {
 
 // src/views/AgentInboxView.ts
 var import_obsidian22 = require("obsidian");
-var import_terminus_node_bridge28 = __toESM(require_dist());
+var import_terminus_node_bridge29 = __toESM(require_dist());
 
 // src/state/AgentSessionStore.ts
 var MAX_SUBAGENTS = 50;
@@ -22855,7 +23057,7 @@ function truncateTo(text, max) {
 }
 
 // src/claude/transcriptUsage.ts
-var import_terminus_node_bridge27 = __toESM(require_dist());
+var import_terminus_node_bridge28 = __toESM(require_dist());
 var MILLION = 1e6;
 var LONG_PROMPT_TOKENS = 1e5;
 var US_ONLY_MULTIPLIER = 1.1;
@@ -22944,7 +23146,7 @@ var TranscriptUsageReader = class {
     this.pending.delete(path);
   }
   async readNow(path, kind) {
-    const text = await (0, import_terminus_node_bridge27.readTextFileIfExists)(path);
+    const text = await (0, import_terminus_node_bridge28.readTextFileIfExists)(path);
     if (text === null) {
       this.files.delete(path);
       return null;
@@ -23025,8 +23227,8 @@ function summarize(state) {
 }
 function subagentTranscriptPath(leadTranscriptPath, agentId) {
   if (!leadTranscriptPath.endsWith(".jsonl")) return null;
-  const session = (0, import_terminus_node_bridge27.pathBasename)(leadTranscriptPath, ".jsonl");
-  return (0, import_terminus_node_bridge27.pathJoin)((0, import_terminus_node_bridge27.pathDirname)(leadTranscriptPath), session, "subagents", `agent-${agentId}.jsonl`);
+  const session = (0, import_terminus_node_bridge28.pathBasename)(leadTranscriptPath, ".jsonl");
+  return (0, import_terminus_node_bridge28.pathJoin)((0, import_terminus_node_bridge28.pathDirname)(leadTranscriptPath), session, "subagents", `agent-${agentId}.jsonl`);
 }
 
 // src/state/inboxModel.ts
@@ -23565,10 +23767,10 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
    * are picked one at a time, which is the only tool that can separate two
    * sessions' work within a file.
    */
-  renderOverlapPopover(header, overlaps) {
+  renderOverlapPopover(header, overlaps2) {
     const pop = header.createDiv({ cls: "terminus-inbox-overlap-pop" });
     pop.addEventListener("click", (evt) => evt.stopPropagation());
-    const groups = groupOverlaps(overlaps);
+    const groups = groupOverlaps(overlaps2);
     for (const group of groups) {
       const block = pop.createDiv({ cls: "terminus-inbox-overlap-group" });
       this.renderOverlapAsk(block, group.first.token, group.first.label, group.first.color, group.changes);
@@ -23613,7 +23815,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
     var _a7, _b;
     const row = host.createEl("button", { cls: "terminus-inbox-overlap-row" });
     const name = row.createDiv({ cls: "terminus-inbox-overlap-name" });
-    const relative = (0, import_terminus_node_bridge28.pathRelative)(this.plugin.getVaultBasePath(), change.diff.filePath);
+    const relative = (0, import_terminus_node_bridge29.pathRelative)(this.plugin.getVaultBasePath(), change.diff.filePath);
     const parts = relative.split("/");
     name.createSpan({ cls: "terminus-inbox-overlap-file", text: (_a7 = parts[parts.length - 1]) != null ? _a7 : relative });
     const folder = parts.slice(0, -1).join("/");
@@ -23712,12 +23914,12 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
   renderHeader(container, needsCount, allChanges) {
     const header = container.createDiv({ cls: "terminus-inbox-header" });
     header.createSpan({ cls: "terminus-inbox-title", text: "Agent inbox" });
-    const overlaps = allChanges.filter(hasCollision);
-    if (overlaps.length > 0) {
+    const overlaps2 = allChanges.filter(hasCollision);
+    if (overlaps2.length > 0) {
       const chip = header.createEl("button", { cls: "terminus-inbox-overlap-chip" });
       (0, import_obsidian22.setIcon)(chip.createSpan({ cls: "terminus-meta-icon" }), "copy");
-      chip.createSpan({ cls: "terminus-inbox-count", text: String(overlaps.length) });
-      (0, import_obsidian22.setTooltip)(chip, `${fileCount(overlaps.length)} edited by more than one session`);
+      chip.createSpan({ cls: "terminus-inbox-count", text: String(overlaps2.length) });
+      (0, import_obsidian22.setTooltip)(chip, `${fileCount(overlaps2.length)} edited by more than one session`);
       chip.setAttr("aria-expanded", String(this.overlapOpen));
       chip.addEventListener("click", (evt) => {
         evt.stopPropagation();
@@ -23725,7 +23927,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
         this.overlapOpen = !this.overlapOpen;
         this.render();
       });
-      if (this.overlapOpen) this.renderOverlapPopover(header, overlaps);
+      if (this.overlapOpen) this.renderOverlapPopover(header, overlaps2);
     } else {
       this.overlapOpen = false;
     }
@@ -24334,7 +24536,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
       const { row, body, actions } = this.queueRow(list, index);
       row.addClass("terminus-inbox-feedback-item");
       const where = (_a7 = item.newLines) != null ? _a7 : item.oldLines;
-      const place = `${(0, import_terminus_node_bridge28.pathRelative)(base, item.filePath)}${where ? `:${where.start}` : ""}`;
+      const place = `${(0, import_terminus_node_bridge29.pathRelative)(base, item.filePath)}${where ? `:${where.start}` : ""}`;
       if (this.editingFeedbackId === item.id) {
         row.addClass("is-editing");
         this.renderFeedbackEditor(body, item, place);
@@ -24398,7 +24600,7 @@ var AgentInboxView = class extends import_obsidian22.ItemView {
       const statusLine = this.plugin.agentApi.statusLine(session.token);
       if (statusLine) return `${statusLine}\u2026`;
       if (!session.currentFile) return "Working\u2026";
-      return `Editing ${(0, import_terminus_node_bridge28.pathRelative)(this.plugin.getVaultBasePath(), session.currentFile)}\u2026`;
+      return `Editing ${(0, import_terminus_node_bridge29.pathRelative)(this.plugin.getVaultBasePath(), session.currentFile)}\u2026`;
     }
     return session.lastMessage === null ? null : plainPreview(session.lastMessage);
   }
@@ -24723,7 +24925,7 @@ Time between turns, while Claude waited on you, isn't counted.`
     const base = this.plugin.getVaultBasePath();
     const byFolder = /* @__PURE__ */ new Map();
     for (const change of changes) {
-      const relative = (0, import_terminus_node_bridge28.pathRelative)(base, change.diff.filePath);
+      const relative = (0, import_terminus_node_bridge29.pathRelative)(base, change.diff.filePath);
       const path = relative.startsWith("..") ? change.diff.filePath : relative;
       const folder = path.split("/").slice(0, -1).join("/");
       const list = (_a7 = byFolder.get(folder)) != null ? _a7 : [];
@@ -24885,7 +25087,7 @@ function formatClock(at3) {
 
 // src/views/TerminusSidebarView.ts
 var import_obsidian24 = require("obsidian");
-var import_terminus_node_bridge29 = __toESM(require_dist());
+var import_terminus_node_bridge30 = __toESM(require_dist());
 
 // src/pluginVersion.ts
 var import_obsidian23 = require("obsidian");
@@ -25631,7 +25833,7 @@ var TerminusSidebarView = class extends import_obsidian24.ItemView {
     const lines = [];
     const base = this.plugin.getVaultBasePath();
     if (session.status === "working") {
-      lines.push(session.currentFile ? `Editing ${(0, import_terminus_node_bridge29.pathRelative)(base, session.currentFile)}\u2026` : "Working\u2026");
+      lines.push(session.currentFile ? `Editing ${(0, import_terminus_node_bridge30.pathRelative)(base, session.currentFile)}\u2026` : "Working\u2026");
     } else if (session.status === "needs-attention" && session.needsMessage) {
       lines.push(session.needsMessage);
     } else if (session.lastMessage) {
@@ -25644,7 +25846,7 @@ var TerminusSidebarView = class extends import_obsidian24.ItemView {
     });
     if (files.length > 0) {
       lines.push("", `${files.length} to review:`);
-      for (const change of files.slice(0, 5)) lines.push(`  ${(0, import_terminus_node_bridge29.pathRelative)(base, change.diff.filePath)}`);
+      for (const change of files.slice(0, 5)) lines.push(`  ${(0, import_terminus_node_bridge30.pathRelative)(base, change.diff.filePath)}`);
       if (files.length > 5) lines.push(`  and ${files.length - 5} more`);
     }
     return lines.length > 0 ? lines.join("\n") : null;
@@ -25655,9 +25857,9 @@ var TerminusSidebarView = class extends import_obsidian24.ItemView {
     return session.status;
   }
   folderLabel(folder) {
-    if (!folder) return (0, import_terminus_node_bridge29.pathBasename)(this.plugin.getVaultBasePath());
-    const relative = (0, import_terminus_node_bridge29.pathRelative)(this.plugin.getVaultBasePath(), folder);
-    return relative.startsWith("..") ? folder : relative || (0, import_terminus_node_bridge29.pathBasename)(folder);
+    if (!folder) return (0, import_terminus_node_bridge30.pathBasename)(this.plugin.getVaultBasePath());
+    const relative = (0, import_terminus_node_bridge30.pathRelative)(this.plugin.getVaultBasePath(), folder);
+    return relative.startsWith("..") ? folder : relative || (0, import_terminus_node_bridge30.pathBasename)(folder);
   }
 };
 var BRANCH_TTL_MS = 6e4;
@@ -25690,7 +25892,7 @@ var import_obsidian28 = require("obsidian");
 
 // src/browser/AgentBrowserView.ts
 var import_obsidian26 = require("obsidian");
-var import_terminus_node_bridge30 = __toESM(require_dist());
+var import_terminus_node_bridge31 = __toESM(require_dist());
 
 // src/browser/agentCursor.ts
 var CLICK_MS = 520;
@@ -29295,8 +29497,8 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   onDomReady() {
     var _a7;
     if (this.page || !this.webview) return;
-    const id = (0, import_terminus_node_bridge30.webContentsIdOf)(this.webview);
-    const page = id === null ? null : (0, import_terminus_node_bridge30.guestPageForWebContentsId)(id);
+    const id = (0, import_terminus_node_bridge31.webContentsIdOf)(this.webview);
+    const page = id === null ? null : (0, import_terminus_node_bridge31.guestPageForWebContentsId)(id);
     if (!page) return;
     page.setBackgroundThrottling(false);
     this.page = page;
@@ -30800,7 +31002,7 @@ function vaultRelative(plugin, absolutePath) {
 }
 
 // src/state/ActionLog.ts
-var import_terminus_node_bridge31 = __toESM(require_dist());
+var import_terminus_node_bridge32 = __toESM(require_dist());
 function isActionLogEntryArray(value) {
   return Array.isArray(value);
 }
@@ -30815,7 +31017,7 @@ var ActionLog = class {
   }
   async load() {
     if (this.loaded) return;
-    const raw = await (0, import_terminus_node_bridge31.readTextFileIfExists)(this.logFilePath);
+    const raw = await (0, import_terminus_node_bridge32.readTextFileIfExists)(this.logFilePath);
     if (raw && raw.trim()) {
       const parsed = JSON.parse(raw);
       this.entries = isActionLogEntryArray(parsed) ? parsed : [];
@@ -30858,8 +31060,8 @@ var ActionLog = class {
     return this.queued;
   }
   async persist() {
-    await (0, import_terminus_node_bridge31.makeDirRecursive)((0, import_terminus_node_bridge31.pathDirname)(this.logFilePath));
-    await (0, import_terminus_node_bridge31.writeTextFile)(this.logFilePath, JSON.stringify(this.entries, null, 2));
+    await (0, import_terminus_node_bridge32.makeDirRecursive)((0, import_terminus_node_bridge32.pathDirname)(this.logFilePath));
+    await (0, import_terminus_node_bridge32.writeTextFile)(this.logFilePath, JSON.stringify(this.entries, null, 2));
   }
 };
 
@@ -31233,7 +31435,7 @@ var import_obsidian33 = require("obsidian");
 
 // src/settings.ts
 var import_obsidian32 = require("obsidian");
-var import_terminus_node_bridge32 = __toESM(require_dist());
+var import_terminus_node_bridge33 = __toESM(require_dist());
 
 // src/terminal/fontCatalog.ts
 var CANDIDATE_MONOSPACE_FONTS = [
@@ -31731,7 +31933,7 @@ var TerminusSettingTab = class extends import_obsidian32.PluginSettingTab {
     if (this.plugin.experience === "multi-agent") this.renderAgentControlSection(containerEl);
     new import_obsidian32.Setting(containerEl).setName("Advanced").setHeading();
     new import_obsidian32.Setting(containerEl).setName("Shell binary override").setDesc(
-      `Leave blank to auto-detect (your $SHELL, currently resolves to "${(0, import_terminus_node_bridge32.getEnvVar)("SHELL") || "/bin/zsh"}" if unset). Only needed if the terminal opens the wrong shell.`
+      `Leave blank to auto-detect (your $SHELL, currently resolves to "${(0, import_terminus_node_bridge33.getEnvVar)("SHELL") || "/bin/zsh"}" if unset). Only needed if the terminal opens the wrong shell.`
     ).addText(
       (text) => text.setPlaceholder("e.g. /bin/zsh").setValue(this.plugin.settings.shellBinOverride).onChange(async (value) => {
         this.plugin.settings.shellBinOverride = value.trim();
@@ -32518,7 +32720,7 @@ var Notifier = class {
 var import_obsidian40 = require("obsidian");
 
 // src/agentApi/BrowserApi.ts
-var import_terminus_node_bridge33 = __toESM(require_dist());
+var import_terminus_node_bridge34 = __toESM(require_dist());
 var MAX_BROWSERS_PER_AGENT = 3;
 var BROWSER_ACTION_LIMIT = 600;
 var BROWSER_ACTION_WINDOW_MS = 10 * 60 * 1e3;
@@ -32731,10 +32933,10 @@ var BrowserApi = class {
     await view.whenReady();
     const png = await view.driver.screenshot(view.isShown());
     view.express("cool");
-    const folder = (0, import_terminus_node_bridge33.pathJoin)((0, import_terminus_node_bridge33.osTempDir)(), "terminus-browser");
-    await (0, import_terminus_node_bridge33.makeDirRecursive)(folder);
-    const path = (0, import_terminus_node_bridge33.pathJoin)(folder, `${view.publicId}-${Date.now()}.png`);
-    await (0, import_terminus_node_bridge33.writeFileBytes)(path, png);
+    const folder = (0, import_terminus_node_bridge34.pathJoin)((0, import_terminus_node_bridge34.osTempDir)(), "terminus-browser");
+    await (0, import_terminus_node_bridge34.makeDirRecursive)(folder);
+    const path = (0, import_terminus_node_bridge34.pathJoin)(folder, `${view.publicId}-${Date.now()}.png`);
+    await (0, import_terminus_node_bridge34.writeFileBytes)(path, png);
     return { ...this.describe(view), path, bytes: png.length };
   }
   consoleMessages(caller, params) {
@@ -32864,11 +33066,11 @@ var BrowserApi = class {
     }
     const vault = this.plugin.getVaultBasePath();
     const cwd = (_c2 = (_b = (_a7 = this.plugin.agentSessionStore.get(caller.hookToken)) == null ? void 0 : _a7.cwd) != null ? _b : caller.shellCwd) != null ? _c2 : vault;
-    const absolute = (0, import_terminus_node_bridge33.pathIsAbsolute)(path) ? path : (0, import_terminus_node_bridge33.pathResolve)(cwd, path);
-    const real = await (0, import_terminus_node_bridge33.realPathIfExists)(absolute);
+    const absolute = (0, import_terminus_node_bridge34.pathIsAbsolute)(path) ? path : (0, import_terminus_node_bridge34.pathResolve)(cwd, path);
+    const real = await (0, import_terminus_node_bridge34.realPathIfExists)(absolute);
     if (!real) throw new ApiError("not_found", `Nothing at ${absolute}`, 404);
-    const roots = (await Promise.all([vault, cwd].map((root) => (0, import_terminus_node_bridge33.realPathIfExists)(root)))).filter((root) => root !== null);
-    const inside = roots.map((root) => (0, import_terminus_node_bridge33.pathRelative)(root, real)).filter((relative) => relative === "" || relativeStaysInside(relative));
+    const roots = (await Promise.all([vault, cwd].map((root) => (0, import_terminus_node_bridge34.realPathIfExists)(root)))).filter((root) => root !== null);
+    const inside = roots.map((root) => (0, import_terminus_node_bridge34.pathRelative)(root, real)).filter((relative) => relative === "" || relativeStaysInside(relative));
     if (inside.length === 0) {
       throw new ApiError("forbidden", `Only files in the vault or your working folder (${cwd}) can be opened, not ${absolute}`, 403);
     }
@@ -33314,21 +33516,21 @@ function parseUntil(value) {
 
 // src/browser/AgentBrowser.ts
 var import_obsidian41 = require("obsidian");
-var import_terminus_node_bridge36 = __toESM(require_dist());
+var import_terminus_node_bridge37 = __toESM(require_dist());
 
 // src/browser/pageFiles.ts
-var import_terminus_node_bridge34 = __toESM(require_dist());
+var import_terminus_node_bridge35 = __toESM(require_dist());
 function pageDependsOn(source, changed, vaultBases) {
   if (changed === source) return true;
   if (!/\.html?$/i.test(source) || /\.md$/i.test(changed)) return false;
-  const folder = (0, import_terminus_node_bridge34.pathDirname)(source);
+  const folder = (0, import_terminus_node_bridge35.pathDirname)(source);
   if (vaultBases.includes(folder)) return false;
-  const relative = (0, import_terminus_node_bridge34.pathRelative)(folder, changed);
+  const relative = (0, import_terminus_node_bridge35.pathRelative)(folder, changed);
   return relative !== "" && !relative.startsWith("..") && !/^([a-zA-Z]:|[\\/])/.test(relative);
 }
 
 // src/browser/StaticSites.ts
-var import_terminus_node_bridge35 = __toESM(require_dist());
+var import_terminus_node_bridge36 = __toESM(require_dist());
 var INDEX_FILE2 = "index.html";
 var StaticSites = class {
   constructor(port) {
@@ -33337,9 +33539,9 @@ var StaticSites = class {
   }
   /** Starts serving a folder. Throws if it isn't one. */
   async serve(folder, ownerToken) {
-    const root = await (0, import_terminus_node_bridge35.realPathIfExists)(folder);
-    if (!root || await (0, import_terminus_node_bridge35.fileKind)(root) !== "directory") throw new Error(`Not a folder: ${folder}`);
-    const id = (0, import_terminus_node_bridge35.randomHex)(16);
+    const root = await (0, import_terminus_node_bridge36.realPathIfExists)(folder);
+    if (!root || await (0, import_terminus_node_bridge36.fileKind)(root) !== "directory") throw new Error(`Not a folder: ${folder}`);
+    const id = (0, import_terminus_node_bridge36.randomHex)(16);
     const site = { id, root, ownerToken, baseUrl: `http://127.0.0.1:${this.port()}${SERVE_PREFIX}${id}/` };
     this.sites.set(id, site);
     return site;
@@ -33365,8 +33567,8 @@ var StaticSites = class {
     if (request.kind === "invalid") return send(res, 404, "Not found");
     const site = this.sites.get(request.siteId);
     if (!site) return send(res, 404, "This page is no longer being served");
-    let target = (0, import_terminus_node_bridge35.pathJoin)(site.root, ...request.segments);
-    let kind = await (0, import_terminus_node_bridge35.fileKind)(target);
+    let target = (0, import_terminus_node_bridge36.pathJoin)(site.root, ...request.segments);
+    let kind = await (0, import_terminus_node_bridge36.fileKind)(target);
     if (kind === "directory") {
       if (!request.wantsDirectory) {
         const path = (_c2 = ((_b = req.url) != null ? _b : "").split(/[?#]/, 1)[0]) != null ? _c2 : "";
@@ -33374,16 +33576,16 @@ var StaticSites = class {
         res.end();
         return;
       }
-      target = (0, import_terminus_node_bridge35.pathJoin)(target, INDEX_FILE2);
-      kind = await (0, import_terminus_node_bridge35.fileKind)(target);
+      target = (0, import_terminus_node_bridge36.pathJoin)(target, INDEX_FILE2);
+      kind = await (0, import_terminus_node_bridge36.fileKind)(target);
     }
     if (kind !== "file") return send(res, 404, "Not found");
-    const real = await (0, import_terminus_node_bridge35.realPathIfExists)(target);
-    if (!real || !isServableRelativePath((0, import_terminus_node_bridge35.pathRelative)(site.root, real))) return send(res, 404, "Not found");
-    const bytes = await (0, import_terminus_node_bridge35.readFileBytesIfExists)(real);
+    const real = await (0, import_terminus_node_bridge36.realPathIfExists)(target);
+    if (!real || !isServableRelativePath((0, import_terminus_node_bridge36.pathRelative)(site.root, real))) return send(res, 404, "Not found");
+    const bytes = await (0, import_terminus_node_bridge36.readFileBytesIfExists)(real);
     if (!bytes) return send(res, 404, "Not found");
     res.writeHead(200, {
-      "Content-Type": contentTypeFor((0, import_terminus_node_bridge35.pathExtname)(real)),
+      "Content-Type": contentTypeFor((0, import_terminus_node_bridge36.pathExtname)(real)),
       "Content-Length": String(bytes.length),
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
@@ -33419,7 +33621,7 @@ var AgentBrowser = class {
     this.plugin.app.workspace.onLayoutReady(() => {
       for (const leaf of this.plugin.app.workspace.getLeavesOfType(AGENT_BROWSER_VIEW_TYPE)) leaf.detach();
     });
-    void (0, import_terminus_node_bridge36.realPathIfExists)(this.plugin.getVaultBasePath()).then((real) => this.vaultRealBase = real);
+    void (0, import_terminus_node_bridge37.realPathIfExists)(this.plugin.getVaultBasePath()).then((real) => this.vaultRealBase = real);
     this.plugin.registerEvent(this.plugin.app.vault.on("modify", (file) => this.vaultFileChanged(file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("rename", (file, oldPath) => this.vaultFileMoved(oldPath, file.path)));
     this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.vaultFileDeleted(file.path)));
@@ -33458,8 +33660,8 @@ var AgentBrowser = class {
     const moves = [];
     const lost = /* @__PURE__ */ new Map();
     for (const base of this.vaultBases()) {
-      const from = (0, import_terminus_node_bridge36.pathJoin)(base, oldPath);
-      const to2 = (0, import_terminus_node_bridge36.pathJoin)(base, newPath);
+      const from = (0, import_terminus_node_bridge37.pathJoin)(base, oldPath);
+      const to2 = (0, import_terminus_node_bridge37.pathJoin)(base, newPath);
       for (const note of this.review.fromSource(from)) {
         const source = movedPath(note.sourcePath, from, to2);
         if (source === null) continue;
@@ -33481,7 +33683,7 @@ var AgentBrowser = class {
       if (note.sourcePath && this.vaultRelative(note.sourcePath) === now) home.push(note.id);
       else lost.set(now, [...(_e4 = lost.get(now)) != null ? _e4 : [], note.id]);
     }
-    const to = this.vaultBases().map((base) => (0, import_terminus_node_bridge36.pathJoin)(base, newPath));
+    const to = this.vaultBases().map((base) => (0, import_terminus_node_bridge37.pathJoin)(base, newPath));
     for (const note of this.review.all()) {
       if (((_f = note.orphaned) == null ? void 0 : _f.why) === "deleted" && note.sourcePath !== null && to.includes(note.sourcePath)) home.push(note.id);
     }
@@ -33493,7 +33695,7 @@ var AgentBrowser = class {
   vaultFileDeleted(path) {
     var _a7;
     const ids = /* @__PURE__ */ new Set();
-    for (const base of this.vaultBases()) for (const note of this.review.fromSource((0, import_terminus_node_bridge36.pathJoin)(base, path))) ids.add(note.id);
+    for (const base of this.vaultBases()) for (const note of this.review.fromSource((0, import_terminus_node_bridge37.pathJoin)(base, path))) ids.add(note.id);
     for (const note of this.review.all()) {
       if (((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "moved" && note.orphaned.to !== void 0 && isUnderPath(note.orphaned.to, path)) ids.add(note.id);
     }
@@ -33502,7 +33704,7 @@ var AgentBrowser = class {
   /** A file is back where a deleted one was (an undo, or an agent writing
    *  it again): its notes are pinned on it again. */
   vaultFileCreated(path) {
-    const paths = this.vaultBases().map((base) => (0, import_terminus_node_bridge36.pathJoin)(base, path));
+    const paths = this.vaultBases().map((base) => (0, import_terminus_node_bridge37.pathJoin)(base, path));
     const back = this.review.all().filter((note) => {
       var _a7;
       return ((_a7 = note.orphaned) == null ? void 0 : _a7.why) === "deleted" && note.sourcePath !== null && paths.includes(note.sourcePath);
@@ -33530,7 +33732,7 @@ var AgentBrowser = class {
     if (!source) return;
     const notes = this.review.forPage(this.pageKey(view, url));
     if (notes.length === 0) return;
-    const kind = await (0, import_terminus_node_bridge36.fileKind)(source).catch(() => void 0);
+    const kind = await (0, import_terminus_node_bridge37.fileKind)(source).catch(() => void 0);
     if (kind === void 0) return;
     if (kind !== null) this.review.restore(notes.filter((note) => {
       var _a7;
@@ -33591,7 +33793,7 @@ var AgentBrowser = class {
           token,
           name: this.terminalName(token),
           color: this.agentColor(token),
-          file: (0, import_terminus_node_bridge36.pathBasename)(change.filePath),
+          file: (0, import_terminus_node_bridge37.pathBasename)(change.filePath),
           hints,
           known
         });
@@ -33608,14 +33810,14 @@ var AgentBrowser = class {
     const real = this.vaultRealBase;
     if (!real || real === base) return out;
     for (const [from, to] of [[base, real], [real, base]]) {
-      if (isUnderPath(path, from)) out.push((0, import_terminus_node_bridge36.pathJoin)(to, path.slice(from.replace(/[\\/]+$/, "").length + 1)));
+      if (isUnderPath(path, from)) out.push((0, import_terminus_node_bridge37.pathJoin)(to, path.slice(from.replace(/[\\/]+$/, "").length + 1)));
     }
     return out;
   }
   vaultFileChanged(vaultPath) {
     const base = this.plugin.getVaultBasePath();
-    const paths = [(0, import_terminus_node_bridge36.pathJoin)(base, vaultPath)];
-    if (this.vaultRealBase && this.vaultRealBase !== base) paths.push((0, import_terminus_node_bridge36.pathJoin)(this.vaultRealBase, vaultPath));
+    const paths = [(0, import_terminus_node_bridge37.pathJoin)(base, vaultPath)];
+    if (this.vaultRealBase && this.vaultRealBase !== base) paths.push((0, import_terminus_node_bridge37.pathJoin)(this.vaultRealBase, vaultPath));
     const bases = [base, ...this.vaultRealBase ? [this.vaultRealBase] : []];
     for (const view of this.views()) {
       const url = view.currentUrl();
@@ -33678,12 +33880,12 @@ var AgentBrowser = class {
   /** False when this Obsidian doesn't give plugins the Electron access the
    *  browser needs. */
   available() {
-    return (0, import_terminus_node_bridge36.isElectronRemoteAvailable)();
+    return (0, import_terminus_node_bridge37.isElectronRemoteAvailable)();
   }
   /** Locks the session down before its first page loads. */
   prepareSession() {
     if (this.sessionPrepared) return;
-    (0, import_terminus_node_bridge36.configureBrowserSession)(AGENT_BROWSER_PARTITION, { allowNavigation: isAllowedBrowserUrl });
+    (0, import_terminus_node_bridge37.configureBrowserSession)(AGENT_BROWSER_PARTITION, { allowNavigation: isAllowedBrowserUrl });
     this.sessionPrepared = true;
   }
   views() {
@@ -33695,11 +33897,11 @@ var AgentBrowser = class {
    * serve is the caller's decision; this serves whatever it's given.
    */
   async serve(path, ownerToken) {
-    const kind = await (0, import_terminus_node_bridge36.fileKind)(path);
+    const kind = await (0, import_terminus_node_bridge37.fileKind)(path);
     if (kind === null) throw new Error(`Nothing at ${path}`);
-    const folder = kind === "directory" ? path : (0, import_terminus_node_bridge36.pathDirname)(path);
+    const folder = kind === "directory" ? path : (0, import_terminus_node_bridge37.pathDirname)(path);
     const site = await this.sites.serve(folder, ownerToken);
-    const entry = kind === "directory" ? "" : encodeURIComponent((0, import_terminus_node_bridge36.pathBasename)(path));
+    const entry = kind === "directory" ? "" : encodeURIComponent((0, import_terminus_node_bridge37.pathBasename)(path));
     return { url: site.baseUrl + entry, siteId: site.id };
   }
   async open(spec) {
@@ -33760,7 +33962,7 @@ var AgentBrowser = class {
    *  list: its folder is served, as for an agent's `browser open --path`,
    *  and stops being served when the view closes. */
   async openVaultFileForUser(vaultPath, placement = "tab") {
-    return this.openServedFileForUser((0, import_terminus_node_bridge36.pathJoin)(this.plugin.getVaultBasePath(), vaultPath), placement);
+    return this.openServedFileForUser((0, import_terminus_node_bridge37.pathJoin)(this.plugin.getVaultBasePath(), vaultPath), placement);
   }
   /**
    * The user opening a file by its path, such as an HTML file a terminal
@@ -33770,10 +33972,10 @@ var AgentBrowser = class {
    * way it would have otherwise.
    */
   async openFileForUser(absolutePath, roots, placement = "tab") {
-    const real = await (0, import_terminus_node_bridge36.realPathIfExists)(absolutePath);
+    const real = await (0, import_terminus_node_bridge37.realPathIfExists)(absolutePath);
     if (!real) return null;
-    const realRoots = (await Promise.all(roots.map((root) => (0, import_terminus_node_bridge36.realPathIfExists)(root)))).filter((root) => root !== null);
-    if (!realRoots.some((root) => isServableRelativePath((0, import_terminus_node_bridge36.pathRelative)(root, real)))) return null;
+    const realRoots = (await Promise.all(roots.map((root) => (0, import_terminus_node_bridge37.realPathIfExists)(root)))).filter((root) => root !== null);
+    if (!realRoots.some((root) => isServableRelativePath((0, import_terminus_node_bridge37.pathRelative)(root, real)))) return null;
     return this.openServedFileForUser(real, placement);
   }
   async openServedFileForUser(path, placement) {
@@ -33816,12 +34018,12 @@ var AgentBrowser = class {
   sourceFor(view, url) {
     var _a7;
     const served = this.servedFile(view, url);
-    if (served) return (0, import_terminus_node_bridge36.pathJoin)(served.root, served.relative);
+    if (served) return (0, import_terminus_node_bridge37.pathJoin)(served.root, served.relative);
     if (view.registeredSiteId) {
       const site = this.registry.get(view.registeredSiteId);
       try {
         const source = (_a7 = site == null ? void 0 : site.sourceFor) == null ? void 0 : _a7.call(site, url);
-        if (typeof source === "string" && source) return (0, import_terminus_node_bridge36.pathJoin)(this.plugin.getVaultBasePath(), source);
+        if (typeof source === "string" && source) return (0, import_terminus_node_bridge37.pathJoin)(this.plugin.getVaultBasePath(), source);
       } catch (e) {
       }
     }
@@ -33878,7 +34080,7 @@ var AgentBrowser = class {
       browserId: canReply ? view.publicId : null,
       canReply,
       showPath: (path) => {
-        const relative = (0, import_terminus_node_bridge36.pathRelative)(vault, path);
+        const relative = (0, import_terminus_node_bridge37.pathRelative)(vault, path);
         return relative && !relative.startsWith("..") ? relative : path;
       }
     });
@@ -33929,10 +34131,10 @@ var AgentBrowser = class {
   }
   /** Saves a picked element's image where the agent can Read it. */
   async saveReviewImage(noteKey, png) {
-    const folder = (0, import_terminus_node_bridge36.pathJoin)((0, import_terminus_node_bridge36.osTempDir)(), "terminus-browser");
-    await (0, import_terminus_node_bridge36.makeDirRecursive)(folder);
-    const path = (0, import_terminus_node_bridge36.pathJoin)(folder, `review-${noteKey}-${Date.now()}.png`);
-    await (0, import_terminus_node_bridge36.writeFileBytes)(path, png);
+    const folder = (0, import_terminus_node_bridge37.pathJoin)((0, import_terminus_node_bridge37.osTempDir)(), "terminus-browser");
+    await (0, import_terminus_node_bridge37.makeDirRecursive)(folder);
+    const path = (0, import_terminus_node_bridge37.pathJoin)(folder, `review-${noteKey}-${Date.now()}.png`);
+    await (0, import_terminus_node_bridge37.writeFileBytes)(path, png);
     return path;
   }
   /** The colour of the agent's group, as a CSS value, or null when it has none. */
@@ -33959,7 +34161,7 @@ var AgentBrowser = class {
       for (const id of view2.servedSiteIds) {
         const site = this.sites.get(id);
         if (site && url.startsWith(site.baseUrl)) {
-          return `${(0, import_terminus_node_bridge36.pathBasename)(site.root)}/${safeDecode((_a7 = url.slice(site.baseUrl.length).split(/[?#]/, 1)[0]) != null ? _a7 : "")}`;
+          return `${(0, import_terminus_node_bridge37.pathBasename)(site.root)}/${safeDecode((_a7 = url.slice(site.baseUrl.length).split(/[?#]/, 1)[0]) != null ? _a7 : "")}`;
         }
       }
     }
@@ -34161,14 +34363,14 @@ function locateKeep(doc, keep, lineOf) {
 var import_obsidian43 = require("obsidian");
 var import_state2 = require("@codemirror/state");
 var import_view2 = require("@codemirror/view");
-var import_terminus_node_bridge37 = __toESM(require_dist());
+var import_terminus_node_bridge38 = __toESM(require_dist());
 var refreshKeepMarks = import_state2.StateEffect.define();
 function keepMarksExtension(keeps, vaultBasePath) {
   const build = (view) => {
     var _a7;
     const file = (_a7 = view.state.field(import_obsidian43.editorInfoField, false)) == null ? void 0 : _a7.file;
     if (!file) return import_view2.Decoration.none;
-    const list = keeps.forFile((0, import_terminus_node_bridge37.pathJoin)(vaultBasePath(), file.path));
+    const list = keeps.forFile((0, import_terminus_node_bridge38.pathJoin)(vaultBasePath(), file.path));
     if (list.length === 0) return import_view2.Decoration.none;
     const doc = view.state.doc;
     const text = doc.toString();
@@ -34404,7 +34606,7 @@ var TerminusPlugin = class extends import_obsidian45.Plugin {
     );
     this.addSettingTab(new TerminusSettingTab(this.app, this));
     await provisionResources(this.getPluginDir());
-    this.actionLog = new ActionLog((0, import_terminus_node_bridge38.pathJoin)(this.getPluginDir(), "action-log.json"));
+    this.actionLog = new ActionLog((0, import_terminus_node_bridge39.pathJoin)(this.getPluginDir(), "action-log.json"));
     await this.actionLog.load();
     this.steerQueue.on("change", () => {
       this.app.workspace.requestSaveLayout();
@@ -34702,7 +34904,7 @@ var TerminusPlugin = class extends import_obsidian45.Plugin {
     this.pendingChangesStore.on("recorded", (change) => {
       const broken = this.noteKeeps.checkEdit(change.diff.filePath, change.diff.oldText, change.diff.newText, change.panelLabel);
       if (broken.length === 0) return;
-      const name = (0, import_terminus_node_bridge38.pathBasename)(change.diff.filePath);
+      const name = (0, import_terminus_node_bridge39.pathBasename)(change.diff.filePath);
       new import_obsidian45.Notice(
         `Terminus: ${change.panelLabel} changed ${broken.length === 1 ? "text" : `${broken.length} passages`} you marked Keep in ${name}. Its edit is waiting for review.`,
         1e4
@@ -34710,7 +34912,7 @@ var TerminusPlugin = class extends import_obsidian45.Plugin {
     });
     this.pendingChangesStore.on("resolved", (item) => {
       if (this.noteKeeps.brokenIn(item.diff.filePath).length === 0) return;
-      void (0, import_terminus_node_bridge38.readTextFileIfExists)(item.diff.filePath).then((text) => {
+      void (0, import_terminus_node_bridge39.readTextFileIfExists)(item.diff.filePath).then((text) => {
         if (text !== null) this.noteKeeps.recheck(item.diff.filePath, text);
       });
     });
@@ -35072,9 +35274,9 @@ var TerminusPlugin = class extends import_obsidian45.Plugin {
     if (!accepted && !await confirmCollisionReject(this.app, [oldest])) return;
     try {
       await this.pendingChangesStore.resolveItem(oldest.id, accepted);
-      new import_obsidian45.Notice(`Terminus: ${accepted ? "kept" : "reverted"} ${(0, import_terminus_node_bridge38.pathBasename)(oldest.diff.filePath)}`);
+      new import_obsidian45.Notice(`Terminus: ${accepted ? "kept" : "reverted"} ${(0, import_terminus_node_bridge39.pathBasename)(oldest.diff.filePath)}`);
     } catch (err) {
-      new import_obsidian45.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge38.pathBasename)(oldest.diff.filePath)}: ${errorMessage2(err)}`);
+      new import_obsidian45.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge39.pathBasename)(oldest.diff.filePath)}: ${errorMessage2(err)}`);
     }
   }
   async getPython3Bin() {
@@ -35102,7 +35304,7 @@ var TerminusPlugin = class extends import_obsidian45.Plugin {
     return getHookBridgePath(this.app, this.manifest);
   }
   getPluginDir() {
-    return (0, import_terminus_node_bridge38.pathJoin)(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
+    return (0, import_terminus_node_bridge39.pathJoin)(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
   }
   /**
    * Every leaf of a view type, including ones Obsidian hasn't loaded yet
@@ -35369,7 +35571,7 @@ ${result}`)) return;
     if (items.length === 0 || !terminal || !this.feedbackReadiness(token).ready) return;
     const base = this.getVaultBasePath();
     const prompt = composeFeedbackPrompt(items, (absolute) => {
-      const relative = (0, import_terminus_node_bridge38.pathRelative)(base, absolute);
+      const relative = (0, import_terminus_node_bridge39.pathRelative)(base, absolute);
       return relative.startsWith("..") ? absolute : relative;
     });
     if (!terminal.typeIntoInput(prompt)) return;
