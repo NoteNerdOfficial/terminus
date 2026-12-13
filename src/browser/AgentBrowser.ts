@@ -17,7 +17,7 @@ import { AGENT_BROWSER_PARTITION, AGENT_BROWSER_VIEW_TYPE, AgentBrowserView } fr
 import { isAllowedBrowserUrl, isHtmlPath, isServableRelativePath, parseServeRequest } from "./policy";
 import { ReviewBook, composeReviewPrompt, siteOfPageKey, type NotePage, type ReviewNote } from "./review";
 import { editHints, isWebSource, type EditHints } from "./editTargets";
-import { pageDependsOn } from "./pageFiles";
+import { pageDependsOn, promptNamesFile } from "./pageFiles";
 import { isUnderPath, movedPath, servedPageMoved } from "./pageMoves";
 import { BrowserSiteRegistry, siteNeedsReload, withoutQuery } from "./sites";
 import { StaticSites } from "./StaticSites";
@@ -102,6 +102,12 @@ export class AgentBrowser {
     this.plugin.agentSessionStore.on("change", () => {
       for (const view of this.views()) view.syncAwake();
     });
+    // A tab brought up shows what its companion missed while hidden.
+    const visibilityChanged = (): void => {
+      for (const view of this.views()) view.visibilityChanged();
+    };
+    this.plugin.registerEvent(this.plugin.app.workspace.on("active-leaf-change", visibilityChanged));
+    this.plugin.registerEvent(this.plugin.app.workspace.on("layout-change", visibilityChanged));
   }
 
   /** Mid-turn: working, or paused on a question for the user. */
@@ -233,7 +239,7 @@ export class AgentBrowser {
   /**
    * From a terminal's hooks: its Claude session is about to change a file
    * (or, for a shell command, just has, before the page reloads with it).
-   * Every browser on screen showing a page built from that file sends the
+   * Every browser showing a page built from that file sends the
    * session's companion to the parts the change touches (see
    * AgentBrowserView.agentEditing). A page whose files Terminus can't tell,
    * such as a dev server's, is searched for any web file's edit, and shows
@@ -246,8 +252,8 @@ export class AgentBrowser {
       const bases = this.vaultBases();
       const paths = this.pathVariants(change.filePath);
       let hints: EditHints[] | null = null;
+      // Hidden tabs too: one keeps the edit for when it's brought up.
       for (const view of this.views()) {
-        if (!view.isShown()) continue;
         const url = view.currentUrl();
         if (!url || url === "about:blank") continue;
         const source = this.sourceFor(view, url);
@@ -266,6 +272,33 @@ export class AgentBrowser {
       }
     } catch (err) {
       console.error("Terminus: couldn't show the agent's edit in the browser", err);
+    }
+  }
+
+  /**
+   * From a terminal's UserPromptSubmit hook: its Claude session's turn is
+   * starting. A browser showing a page the session edited before, or one
+   * whose file the prompt names, has the session's companion come now
+   * rather than at the first edit (see AgentBrowserView.turnStarting).
+   * Never throws: the prompt goes ahead whatever happens here.
+   */
+  turnStarted(token: string, prompt: string | undefined): void {
+    try {
+      if (!this.available() || !this.companionShown) return;
+      for (const view of this.views()) {
+        const url = view.currentUrl();
+        if (!url || url === "about:blank") continue;
+        const source = this.sourceFor(view, url);
+        if (!view.editedBySession(token) && !(source !== null && promptNamesFile(prompt, source))) continue;
+        view.turnStarting({
+          token,
+          name: this.terminalName(token),
+          color: this.agentColor(token),
+          file: source !== null ? pathBasename(source) : this.displayUrl(url, view),
+        });
+      }
+    } catch (err) {
+      console.error("Terminus: couldn't bring the agent's companion to the browser", err);
     }
   }
 

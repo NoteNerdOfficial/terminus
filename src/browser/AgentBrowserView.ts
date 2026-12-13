@@ -137,6 +137,16 @@ export class AgentBrowserView extends ItemView {
    *  may not otherwise have: its name and colour while it's there. */
   private editor: { token: string; name: string; color: string | null } | null = null;
   private editStops: EditStop[] = [];
+  /** Stops that came while the tab was hidden: shown once it's on screen. */
+  private missedStops: EditStop[] = [];
+  /** A session's companion came at the start of its turn while the tab was
+   *  hidden: it walks on once the tab is on screen. */
+  private pendingArrival: BrowserActivity | null = null;
+  /** The sessions that have edited the page now showing, whose companion
+   *  comes back at the start of their next turn (see turnStarting). */
+  private readonly editedBy = new Set<string>();
+  private editedPage: string | null = null;
+  private visibilityFrame = 0;
   private showingEdits = false;
   private editorTimer = 0;
   private scanTimer = 0;
@@ -371,6 +381,9 @@ export class AgentBrowserView extends ItemView {
     window.clearTimeout(this.editorTimer);
     window.clearTimeout(this.scanTimer);
     this.editStops = [];
+    this.missedStops = [];
+    this.pendingArrival = null;
+    window.cancelAnimationFrame(this.visibilityFrame);
     this.cursor?.dispose();
     this.driver.onActivity = null;
     this.driver.onConsoleError = null;
@@ -624,6 +637,11 @@ export class AgentBrowserView extends ItemView {
   private onNavigated(url: string, inPage: boolean): void {
     if (url === "about:blank" && this.state.url && this.state.url !== url) return;
     if (url !== "about:blank" && !inPage) {
+      const page = withoutQuery(url);
+      if (page !== this.editedPage) {
+        this.editedPage = page;
+        this.editedBy.clear();
+      }
       if (this.loadedOnce) this.express("wow");
       this.loadedOnce = true;
       if (this.stale) {
@@ -662,8 +680,18 @@ export class AgentBrowserView extends ItemView {
    *  awake while any session it stands for is mid-turn. */
   syncAwake(): void {
     // A session editing this page keeps its companion here until its turn
-    // ends, then for a while longer (see holdEditor).
-    if (this.editor && !this.editorTimer && !this.browser.sessionWorking(this.editor.token)) this.holdEditor();
+    // ends, then for a while longer (see holdEditor). A new turn begun in
+    // that while calls the countdown off. Only started once: the store
+    // changes for many things after a turn ends (usage, say), and each
+    // must not put the countdown back to the start.
+    if (this.editor) {
+      if (this.browser.sessionWorking(this.editor.token)) {
+        window.clearTimeout(this.editorTimer);
+        this.editorTimer = 0;
+      } else if (!this.editorTimer) {
+        this.holdEditor();
+      }
+    }
     const tokens = [this.editor?.token ?? null, this.ownerToken, ...this.sharedWith];
     this.cursor?.setAwake(tokens.some((token) => token !== null && this.browser.sessionWorking(token)));
   }
@@ -699,6 +727,7 @@ export class AgentBrowserView extends ItemView {
    */
   agentEditing(edit: AgentEdit): void {
     if (!this.cursor || !this.browser.companionShown) return;
+    if (edit.known) this.editedBy.add(edit.token);
     const stops: EditStop[] = edit.hints.length ? edit.hints.map((hints) => ({ ...edit, hints })) : [{ ...edit, hints: null }];
     this.editStops.push(...stops);
     if (this.editStops.length > MAX_EDIT_STOPS) this.editStops.splice(0, this.editStops.length - MAX_EDIT_STOPS);
@@ -723,7 +752,11 @@ export class AgentBrowserView extends ItemView {
   /** One stop: where it goes, in order of how sure it is. Returns whether
    *  anything was shown. */
   private async showEdit(stop: EditStop): Promise<boolean> {
-    if (!this.cursor || !this.isShown()) return false;
+    if (!this.cursor) return false;
+    if (!this.isShown()) {
+      this.missStop(stop);
+      return false;
+    }
     const hints = stop.hints ? [stop.hints] : [];
     // The comment the user left on what's being edited...
     let pin = this.review?.pinForEdit(stop.token, hints, false) ?? null;
@@ -746,13 +779,81 @@ export class AgentBrowserView extends ItemView {
 
   /** Shows the session that's editing as the companion's, for a while. */
   private startEditing(stop: EditStop): void {
-    const changed = this.editor?.token !== stop.token;
-    this.editor = { token: stop.token, name: stop.name, color: stop.color };
-    this.contentEl.addClass("is-agent-editing", "is-agent-scanning");
-    if (changed) this.renderStrip();
+    this.attachEditor(stop);
+    this.contentEl.addClass("is-agent-scanning");
     window.clearTimeout(this.scanTimer);
     this.scanTimer = window.setTimeout(() => this.contentEl.removeClass("is-agent-scanning"), EDIT_STOP_MS + SCAN_AFTER_MS);
+  }
+
+  /** Makes the session the companion's, here until its turn is over. */
+  private attachEditor(session: { token: string; name: string; color: string | null }): void {
+    const changed = this.editor?.token !== session.token;
+    this.editor = { token: session.token, name: session.name, color: session.color };
+    this.contentEl.addClass("is-agent-editing");
+    if (changed) this.renderStrip();
     this.holdEditor();
+  }
+
+  /**
+   * An edit while the tab is hidden, where nothing can be pointed at: kept
+   * for when it's on screen (see visibilityChanged). For the page's own
+   * files the session is the companion's already, so it's there however
+   * late the tab is brought up during the turn.
+   */
+  private missStop(stop: EditStop): void {
+    this.missedStops.push(stop);
+    if (this.missedStops.length > MAX_EDIT_STOPS) this.missedStops.splice(0, this.missedStops.length - MAX_EDIT_STOPS);
+    if (stop.known) this.attachEditor(stop);
+  }
+
+  /**
+   * From AgentBrowser: a session's turn is starting, and it edited this
+   * page before or its prompt names the page's file. Its companion comes
+   * now rather than at the first edit, and stays through the turn's
+   * reading and thinking. Not for a browser that is the session's own,
+   * whose companion is there already.
+   */
+  turnStarting(session: { token: string; name: string; color: string | null; file: string }): void {
+    if (!this.cursor || !this.browser.companionShown) return;
+    if (this.ownerToken === session.token || this.sharedWith.has(session.token)) return;
+    this.attachEditor(session);
+    const arrival: BrowserActivity = { verb: "Read", target: session.file };
+    if (this.isShown()) this.act(arrival);
+    else this.pendingArrival = arrival;
+  }
+
+  /** Whether this session edited the page now showing. */
+  editedBySession(token: string): boolean {
+    return this.editedBy.has(token);
+  }
+
+  /** Obsidian calls this when the view is resized, which includes its tab
+   *  being brought up. */
+  onResize(): void {
+    this.visibilityChanged();
+  }
+
+  /**
+   * The tab may have come on screen (AgentBrowser calls this when the
+   * active tab or the layout changes): what the companion missed while it
+   * was hidden is shown now, after the layout settles.
+   */
+  visibilityChanged(): void {
+    window.cancelAnimationFrame(this.visibilityFrame);
+    this.visibilityFrame = window.requestAnimationFrame(() => {
+      this.visibilityFrame = 0;
+      if (!this.isShown()) return;
+      if (this.missedStops.length) {
+        this.pendingArrival = null;
+        this.editStops.push(...this.missedStops.splice(0));
+        if (this.editStops.length > MAX_EDIT_STOPS) this.editStops.splice(0, this.editStops.length - MAX_EDIT_STOPS);
+        if (!this.showingEdits) void this.showEdits();
+      } else if (this.pendingArrival) {
+        const arrival = this.pendingArrival;
+        this.pendingArrival = null;
+        if (this.editor) this.act(arrival);
+      }
+    });
   }
 
   /**
@@ -770,6 +871,9 @@ export class AgentBrowserView extends ItemView {
     this.editorTimer = window.setTimeout(() => {
       this.editorTimer = 0;
       this.editor = null;
+      // A turn that's over isn't acted out when the tab comes up later.
+      this.missedStops = [];
+      this.pendingArrival = null;
       this.contentEl.removeClass("is-agent-editing");
       this.renderStrip();
     }, ACTING_MS + EDIT_LINGER_MS);

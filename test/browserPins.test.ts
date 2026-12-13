@@ -1,9 +1,28 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { pageDependsOn } from "../src/browser/pageFiles";
+import { pageDependsOn, promptNamesFile } from "../src/browser/pageFiles";
 import { BrowserSiteRegistry } from "../src/browser/sites";
 import { ReviewBook, composeReviewPrompt } from "../src/browser/review";
 import { isPinPlace, isPinState, pinInSight } from "../src/browser/pinPlace";
+
+describe("whether a prompt names a page's file", () => {
+  const page = "/Users/me/vault/site/deck.html";
+
+  it("finds the file by its name or a path ending in it, ignoring case", () => {
+    assert.equal(promptNamesFile("Make the title bigger in deck.html", page), true);
+    assert.equal(promptNamesFile("fix @site/deck.html please", page), true);
+    assert.equal(promptNamesFile("Tidy up DECK.HTML.", page), true);
+    assert.equal(promptNamesFile("deck.html", page), true);
+  });
+
+  it("doesn't match another file that contains the name, or no prompt", () => {
+    assert.equal(promptNamesFile("edit mydeck.html", page), false);
+    assert.equal(promptNamesFile("edit deck.html5", page), false);
+    assert.equal(promptNamesFile("edit deck.htm", page), false);
+    assert.equal(promptNamesFile("edit deck-html", page), false);
+    assert.equal(promptNamesFile(undefined, page), false);
+  });
+});
 
 describe("which file changes reload a page", () => {
   const vault = ["/Users/me/vault"];

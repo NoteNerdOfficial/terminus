@@ -861,6 +861,9 @@ export class TerminalView extends ItemView {
         return sessionStartContext(this.plugin.agentControlActive, this.plugin.settings.agentControl.proactiveDelegation, this.agentDepth, this.plugin.settings.agentControl.maxOpenedTerminals);
       case "UserPromptSubmit":
         store.promptSubmitted(this.token, identity, payload.prompt, payload.prompt_id);
+        // A page in the Terminus browser this session is working on shows
+        // its companion from the start of the turn.
+        this.plugin.agentBrowser.turnStarted(this.token, payload.prompt);
         void this.takeShellBaseline();
         // The first prompt sent in a group names it, unless something
         // stronger (a linked note, the user) already has.

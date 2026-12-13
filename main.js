@@ -82,7 +82,7 @@ var require_fs = __commonJS({
     })();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.pathJoin = pathJoin19;
-    exports.pathBasename = pathBasename15;
+    exports.pathBasename = pathBasename16;
     exports.pathDirname = pathDirname6;
     exports.pathRelative = pathRelative16;
     exports.pathResolve = pathResolve2;
@@ -109,7 +109,7 @@ var require_fs = __commonJS({
     function pathJoin19(...segments) {
       return nodePath.join(...segments);
     }
-    function pathBasename15(filePath, ext) {
+    function pathBasename16(filePath, ext) {
       return nodePath.basename(filePath, ext);
     }
     function pathDirname6(filePath) {
@@ -18916,6 +18916,7 @@ var TerminalView = class _TerminalView extends import_obsidian11.ItemView {
         return sessionStartContext(this.plugin.agentControlActive, this.plugin.settings.agentControl.proactiveDelegation, this.agentDepth, this.plugin.settings.agentControl.maxOpenedTerminals);
       case "UserPromptSubmit":
         store.promptSubmitted(this.token, identity, payload.prompt, payload.prompt_id);
+        this.plugin.agentBrowser.turnStarted(this.token, payload.prompt);
         void this.takeShellBaseline();
         if (this.groupIdValue) this.plugin.groupStore.autoName(this.groupIdValue, titleFromPrompt(payload.prompt), "prompt");
         void this.plugin.refreshUsage(this.token);
@@ -29112,6 +29113,16 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
      *  may not otherwise have: its name and colour while it's there. */
     this.editor = null;
     this.editStops = [];
+    /** Stops that came while the tab was hidden: shown once it's on screen. */
+    this.missedStops = [];
+    /** A session's companion came at the start of its turn while the tab was
+     *  hidden: it walks on once the tab is on screen. */
+    this.pendingArrival = null;
+    /** The sessions that have edited the page now showing, whose companion
+     *  comes back at the start of their next turn (see turnStarting). */
+    this.editedBy = /* @__PURE__ */ new Set();
+    this.editedPage = null;
+    this.visibilityFrame = 0;
     this.showingEdits = false;
     this.editorTimer = 0;
     this.scanTimer = 0;
@@ -29314,6 +29325,9 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     window.clearTimeout(this.editorTimer);
     window.clearTimeout(this.scanTimer);
     this.editStops = [];
+    this.missedStops = [];
+    this.pendingArrival = null;
+    window.cancelAnimationFrame(this.visibilityFrame);
     (_c2 = this.cursor) == null ? void 0 : _c2.dispose();
     this.driver.onActivity = null;
     this.driver.onConsoleError = null;
@@ -29547,6 +29561,11 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     var _a7;
     if (url === "about:blank" && this.state.url && this.state.url !== url) return;
     if (url !== "about:blank" && !inPage) {
+      const page = withoutQuery(url);
+      if (page !== this.editedPage) {
+        this.editedPage = page;
+        this.editedBy.clear();
+      }
       if (this.loadedOnce) this.express("wow");
       this.loadedOnce = true;
       if (this.stale) {
@@ -29581,7 +29600,14 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
    *  awake while any session it stands for is mid-turn. */
   syncAwake() {
     var _a7, _b, _c2;
-    if (this.editor && !this.editorTimer && !this.browser.sessionWorking(this.editor.token)) this.holdEditor();
+    if (this.editor) {
+      if (this.browser.sessionWorking(this.editor.token)) {
+        window.clearTimeout(this.editorTimer);
+        this.editorTimer = 0;
+      } else if (!this.editorTimer) {
+        this.holdEditor();
+      }
+    }
     const tokens = [(_b = (_a7 = this.editor) == null ? void 0 : _a7.token) != null ? _b : null, this.ownerToken, ...this.sharedWith];
     (_c2 = this.cursor) == null ? void 0 : _c2.setAwake(tokens.some((token) => token !== null && this.browser.sessionWorking(token)));
   }
@@ -29615,6 +29641,7 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
    */
   agentEditing(edit) {
     if (!this.cursor || !this.browser.companionShown) return;
+    if (edit.known) this.editedBy.add(edit.token);
     const stops = edit.hints.length ? edit.hints.map((hints) => ({ ...edit, hints })) : [{ ...edit, hints: null }];
     this.editStops.push(...stops);
     if (this.editStops.length > MAX_EDIT_STOPS2) this.editStops.splice(0, this.editStops.length - MAX_EDIT_STOPS2);
@@ -29638,7 +29665,11 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
    *  anything was shown. */
   async showEdit(stop) {
     var _a7, _b, _c2, _d;
-    if (!this.cursor || !this.isShown()) return false;
+    if (!this.cursor) return false;
+    if (!this.isShown()) {
+      this.missStop(stop);
+      return false;
+    }
     const hints = stop.hints ? [stop.hints] : [];
     let pin = (_b = (_a7 = this.review) == null ? void 0 : _a7.pinForEdit(stop.token, hints, false)) != null ? _b : null;
     const found = pin || !stop.hints ? null : await this.driver.findEditTarget(stop.hints);
@@ -29656,14 +29687,76 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
   }
   /** Shows the session that's editing as the companion's, for a while. */
   startEditing(stop) {
-    var _a7;
-    const changed = ((_a7 = this.editor) == null ? void 0 : _a7.token) !== stop.token;
-    this.editor = { token: stop.token, name: stop.name, color: stop.color };
-    this.contentEl.addClass("is-agent-editing", "is-agent-scanning");
-    if (changed) this.renderStrip();
+    this.attachEditor(stop);
+    this.contentEl.addClass("is-agent-scanning");
     window.clearTimeout(this.scanTimer);
     this.scanTimer = window.setTimeout(() => this.contentEl.removeClass("is-agent-scanning"), EDIT_STOP_MS + SCAN_AFTER_MS);
+  }
+  /** Makes the session the companion's, here until its turn is over. */
+  attachEditor(session) {
+    var _a7;
+    const changed = ((_a7 = this.editor) == null ? void 0 : _a7.token) !== session.token;
+    this.editor = { token: session.token, name: session.name, color: session.color };
+    this.contentEl.addClass("is-agent-editing");
+    if (changed) this.renderStrip();
     this.holdEditor();
+  }
+  /**
+   * An edit while the tab is hidden, where nothing can be pointed at: kept
+   * for when it's on screen (see visibilityChanged). For the page's own
+   * files the session is the companion's already, so it's there however
+   * late the tab is brought up during the turn.
+   */
+  missStop(stop) {
+    this.missedStops.push(stop);
+    if (this.missedStops.length > MAX_EDIT_STOPS2) this.missedStops.splice(0, this.missedStops.length - MAX_EDIT_STOPS2);
+    if (stop.known) this.attachEditor(stop);
+  }
+  /**
+   * From AgentBrowser: a session's turn is starting, and it edited this
+   * page before or its prompt names the page's file. Its companion comes
+   * now rather than at the first edit, and stays through the turn's
+   * reading and thinking. Not for a browser that is the session's own,
+   * whose companion is there already.
+   */
+  turnStarting(session) {
+    if (!this.cursor || !this.browser.companionShown) return;
+    if (this.ownerToken === session.token || this.sharedWith.has(session.token)) return;
+    this.attachEditor(session);
+    const arrival = { verb: "Read", target: session.file };
+    if (this.isShown()) this.act(arrival);
+    else this.pendingArrival = arrival;
+  }
+  /** Whether this session edited the page now showing. */
+  editedBySession(token) {
+    return this.editedBy.has(token);
+  }
+  /** Obsidian calls this when the view is resized, which includes its tab
+   *  being brought up. */
+  onResize() {
+    this.visibilityChanged();
+  }
+  /**
+   * The tab may have come on screen (AgentBrowser calls this when the
+   * active tab or the layout changes): what the companion missed while it
+   * was hidden is shown now, after the layout settles.
+   */
+  visibilityChanged() {
+    window.cancelAnimationFrame(this.visibilityFrame);
+    this.visibilityFrame = window.requestAnimationFrame(() => {
+      this.visibilityFrame = 0;
+      if (!this.isShown()) return;
+      if (this.missedStops.length) {
+        this.pendingArrival = null;
+        this.editStops.push(...this.missedStops.splice(0));
+        if (this.editStops.length > MAX_EDIT_STOPS2) this.editStops.splice(0, this.editStops.length - MAX_EDIT_STOPS2);
+        if (!this.showingEdits) void this.showEdits();
+      } else if (this.pendingArrival) {
+        const arrival = this.pendingArrival;
+        this.pendingArrival = null;
+        if (this.editor) this.act(arrival);
+      }
+    });
   }
   /**
    * Keeps the editing session's companion on the page while its turn goes
@@ -29680,6 +29773,8 @@ var AgentBrowserView = class extends import_obsidian26.ItemView {
     this.editorTimer = window.setTimeout(() => {
       this.editorTimer = 0;
       this.editor = null;
+      this.missedStops = [];
+      this.pendingArrival = null;
       this.contentEl.removeClass("is-agent-editing");
       this.renderStrip();
     }, ACTING_MS + EDIT_LINGER_MS);
@@ -33551,6 +33646,12 @@ function pageDependsOn(source, changed, vaultBases) {
   const relative = (0, import_terminus_node_bridge35.pathRelative)(folder, changed);
   return relative !== "" && !relative.startsWith("..") && !/^([a-zA-Z]:|[\\/])/.test(relative);
 }
+function promptNamesFile(prompt, source) {
+  const name = (0, import_terminus_node_bridge35.pathBasename)(source);
+  if (!prompt || !name) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\w.-])${escaped}($|[^\\w-])`, "i").test(prompt);
+}
 
 // src/browser/StaticSites.ts
 var import_terminus_node_bridge36 = __toESM(require_dist());
@@ -33664,6 +33765,11 @@ var AgentBrowser = class {
     this.plugin.agentSessionStore.on("change", () => {
       for (const view of this.views()) view.syncAwake();
     });
+    const visibilityChanged = () => {
+      for (const view of this.views()) view.visibilityChanged();
+    };
+    this.plugin.registerEvent(this.plugin.app.workspace.on("active-leaf-change", visibilityChanged));
+    this.plugin.registerEvent(this.plugin.app.workspace.on("layout-change", visibilityChanged));
   }
   /** Mid-turn: working, or paused on a question for the user. */
   sessionWorking(token) {
@@ -33790,7 +33896,7 @@ var AgentBrowser = class {
   /**
    * From a terminal's hooks: its Claude session is about to change a file
    * (or, for a shell command, just has, before the page reloads with it).
-   * Every browser on screen showing a page built from that file sends the
+   * Every browser showing a page built from that file sends the
    * session's companion to the parts the change touches (see
    * AgentBrowserView.agentEditing). A page whose files Terminus can't tell,
    * such as a dev server's, is searched for any web file's edit, and shows
@@ -33804,7 +33910,6 @@ var AgentBrowser = class {
       const paths = this.pathVariants(change.filePath);
       let hints = null;
       for (const view of this.views()) {
-        if (!view.isShown()) continue;
         const url = view.currentUrl();
         if (!url || url === "about:blank") continue;
         const source = this.sourceFor(view, url);
@@ -33823,6 +33928,32 @@ var AgentBrowser = class {
       }
     } catch (err) {
       console.error("Terminus: couldn't show the agent's edit in the browser", err);
+    }
+  }
+  /**
+   * From a terminal's UserPromptSubmit hook: its Claude session's turn is
+   * starting. A browser showing a page the session edited before, or one
+   * whose file the prompt names, has the session's companion come now
+   * rather than at the first edit (see AgentBrowserView.turnStarting).
+   * Never throws: the prompt goes ahead whatever happens here.
+   */
+  turnStarted(token, prompt) {
+    try {
+      if (!this.available() || !this.companionShown) return;
+      for (const view of this.views()) {
+        const url = view.currentUrl();
+        if (!url || url === "about:blank") continue;
+        const source = this.sourceFor(view, url);
+        if (!view.editedBySession(token) && !(source !== null && promptNamesFile(prompt, source))) continue;
+        view.turnStarting({
+          token,
+          name: this.terminalName(token),
+          color: this.agentColor(token),
+          file: source !== null ? (0, import_terminus_node_bridge37.pathBasename)(source) : this.displayUrl(url, view)
+        });
+      }
+    } catch (err) {
+      console.error("Terminus: couldn't bring the agent's companion to the browser", err);
     }
   }
   /** A path, and the same path through the vault's real folder or its
