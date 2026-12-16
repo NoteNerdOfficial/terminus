@@ -182,6 +182,10 @@ export interface TerminusSettings {
   hasSeenBrowserNews: boolean;
   /** The review-mode "What's new" has been shown (or skipped on a new install). */
   hasSeenReviewNews: boolean;
+  /** The one-time notice that a Terminus group's notes now reach Claude
+   *  (1.0.64): shown to an install whose groups came out of the update
+   *  holding notes, and marked seen everywhere else. */
+  hasSeenGroupNotesNews: boolean;
   /** Whether the Terminus browser shows an agent's companion: its cursor
    *  as it acts, and where it's editing the page. Off from the browser's
    *  own toolbar, for every browser at once. */
@@ -261,6 +265,7 @@ export const DEFAULT_SETTINGS: TerminusSettings = {
   hasSeenAgentFeaturesNews: false,
   hasSeenBrowserNews: false,
   hasSeenReviewNews: false,
+  hasSeenGroupNotesNews: false,
   groups: DEFAULT_GROUPS_DATA,
 };
 

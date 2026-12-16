@@ -57,6 +57,7 @@ Terminus opens in the **Multi-agent experience**: an Agent inbox with a card per
   - [Claude Code review workflow](#claude-code-review-workflow)
 - [Multi-agent experience](#multi-agent-experience)
   - [Groups (left sidebar)](#groups-left-sidebar)
+  - [Group notes: what Claude is working on](#group-notes-what-claude-is-working-on)
   - [Agent inbox (right sidebar)](#agent-inbox-right-sidebar)
   - [Session logs](#session-logs)
   - [Agent control](#agent-control)
@@ -198,14 +199,29 @@ Multi-agent is the default: it lets you run several Claude sessions side by side
 
 ### Groups (left sidebar)
 
-- **A group is one piece of work.** It holds the terminals for that task, plus the notes you have open in it. Selecting a group shows only its terminals in the editor; the others keep running in the background. Terminals outside any group show in every group.
+- **A group is one piece of work.** It holds the terminals for that task, plus its notes (see [Group notes](#group-notes-what-claude-is-working-on)). Selecting a group shows only its terminals in the editor; the others keep running in the background. Terminals outside any group show in every group.
 - **Named for you.** A group takes its name from what Claude is working on, then your folder or note, unless you type one. A coloured folder marks the group; each terminal keeps its own colour stripe, like its tab.
 - **At a glance.** A group's row says what is happening in it (needs attention, N working, N to review, or when its last turn finished), with one status dot for the most urgent session. Click "N to review" to open the inbox at that terminal.
-- **Link a note.** A group can link to a note and show its `status`. When a turn ends with the note `active`, Terminus suggests moving it to `review` (and back); it never changes the note on its own.
+- **A main note.** One of a group's notes can be its main note, starred in the list: it names the group and shows its `status`. When a turn ends with the note `active`, Terminus suggests moving it to `review` (and back); it never changes the note on its own.
 - **Settle or snooze.** *Settle* puts a finished group away on a Done shelf without closing its terminals; it comes back out by itself when a session in it starts working or needs you. *Snooze* hides a group until a time you pick; it comes back sooner if a session in it needs you or finishes a turn, marked "Woke". Neither is allowed while a session is waiting on a permission prompt.
 - **Organise.** Drag terminals between groups, drag a group's row (or use Move up / Move down) to reorder, and ⌘/Ctrl-click terminals then "Group selected" to gather them.
 - **Choose where a terminal opens.** + Terminal follows the Terminal placement setting, with the same menu as the ribbon icon (new tab, split right, split down, new window).
 - **Go anywhere.** "Go to terminal or group…" is a fuzzy picker over every terminal and group, urgent ones first.
+
+### Group notes: what Claude is working on
+
+The notes in a Terminus group are the notes its Claude sessions are told about. Instead of starting every conversation with "look at x, y and z", put x, y and z in the group.
+
+<p align="center">
+  <img src="screenshots/multi-agent-group-notes.png" alt="A Terminus group's card in the sidebar: its terminals, then its Notes, with the main note starred, one note marked adding and one not open, a line saying the change goes to Claude with the next message, and below them the files Claude also opened, tagged read or edited" width="420">
+</p>
+
+- **Getting notes into a group.** Open a note in a group's tab, drag notes from the file explorer onto the group's card, or right-click notes in the file explorer: *Add to Terminus group*, or *Start Claude on these notes* to make a new group with them and a Claude terminal ready to go.
+- **What Claude is told.** When a session starts (a `/clear` or a resume included) it gets the list of the group's notes, as paths it can read when they bear on your request; it isn't asked to read them all up front. After that, each message you send carries only what changed: notes added, and notes taken out. A note added or removed while Claude is working is marked *adding* or *removing* until your next message delivers it.
+- **Closing a tab keeps the note.** A note whose tab is closed stays in the group, marked *not open*, and Claude still knows it. Only *Remove from Terminus group* (the × on its row, or the file menu) takes it out.
+- **Seen in the file explorer.** A group's notes get a dot in the group's colour.
+- **Claude also opened.** Under the notes, the card lists files a session read or edited on its own, tagged *read* or *edited*, and the file explorer marks them with a hollow ring. They are never added for you: **+** adds one, × hides it.
+- **Turn it off** under Settings → Terminus → *Tell Claude about a group's notes*. The notes stay in the group; Claude just isn't told.
 
 ### Agent inbox (right sidebar)
 
@@ -404,7 +420,7 @@ All of these appear in the command palette under `Terminus:`. None ship with a d
 
 **Knowing when Claude needs you.** A third hook, `Notification`, points at a third bundled script and fires whenever Claude Code needs permission to use a tool or has sat idle waiting on input. Both are "a human needs to look here" moments, so either one lights up that terminal's tab dot the same way, without the plugin parsing the notification's message text. The `Stop` hook (above) or focusing that tab, whichever comes first, clears it again.
 
-**Multi-agent.** Both experiences also get `SessionStart` and `UserPromptSubmit`, which shell-change detection needs to know when a session restarts and when a turn begins. The Multi-agent experience adds hooks for `SessionEnd` and `StopFailure` (and, while subagents are tracked, the Agent tool's `PreToolUse`, `SubagentStart` and `SubagentStop`) to the same bundled bridge scripts. Every event carries its terminal's own token, so a session, its subagents and their edits are always attributed to the right terminal. Nothing polls. If your vault path contains a space, the hook commands are written single-quoted so the shell runs them correctly.
+**Multi-agent.** Both experiences also get `SessionStart` and `UserPromptSubmit`, which shell-change detection needs to know when a session restarts and when a turn begins. The Multi-agent experience adds hooks for `SessionEnd` and `StopFailure` (and, while subagents are tracked, the Agent tool's `PreToolUse`, `SubagentStart` and `SubagentStop`) to the same bundled bridge scripts. The Read tool's `PostToolUse` is matched in Multi-agent too, so a group can show which files Claude read. Every event carries its terminal's own token, so a session, its subagents and their edits are always attributed to the right terminal. Nothing polls. If your vault path contains a space, the hook commands are written single-quoted so the shell runs them correctly.
 
 **Claude in any folder.** Claude reads a project's `.claude/settings.local.json` only when it's started in that project, so a terminal left in a code repository, or a helper opened in its sender's folder, would otherwise never report back. Every Terminus terminal (zsh or bash) therefore also wraps `claude` to pass the same hooks with `--settings`, from a `claude-settings.json` in the plugin's folder. A `claude` alias of your own keeps working with `--settings` added to it, and a `claude` function of your own is left alone. In the vault itself the hooks are found in both places, and Claude Code runs each one once. Claude started some other way — from fish, or as `command claude` — still gets the hooks in the vault, as before.
 
@@ -417,6 +433,8 @@ All three hooks are added without disturbing anything already in that file, and 
 **Notifications.** The same hook events drive them: a session's status changing into "needs input" or "finished" starts a one-second timer, and the notification is shown only if that is still the status when it fires and the terminal isn't the one you're looking at. System notifications go through the browser `Notification` API, so your OS lists them as Obsidian's. The ding is generated with WebAudio, because a plugin release can't ship a sound file.
 
 **Agent control.** Every terminal's shell gets `TERMINUS_CLI` (a small Python client in `resources/terminus_cli.py`) and `TERMINUS_TERMINAL_ID` alongside the hook port and token it already had. The client POSTs to `/api` on the same loopback server, authenticated by the terminal's own token, so the plugin always knows which terminal is asking and can scope what it may do to that terminal's group. Waiting is a long-poll on the session store, which the hooks keep current, so a wait ends as soon as the `Stop` hook lands. A delegated session's full closing message is kept for its sender, since the inbox only keeps a preview, and is queued into the sender's input through the same queue the inbox's **Queue** button uses — so the sender gets it as a new message once it's between turns, instead of having to sit in a `wait`. The skill in `.claude/skills/terminus/SKILL.md` is written while agent control is on and removed when it's turned off; a copy you've replaced with your own is left alone. With **Let agents delegate on their own** on, the skill gains a section on when to delegate unasked, and the `SessionStart` hook adds a one-paragraph reminder to each new session's context (not to helpers, which can't open helpers of their own): the session-event bridge prints the server's reply, which is empty for every other event.
+
+**Group notes.** `SessionStart` and `UserPromptSubmit` are the two hooks whose output Claude Code adds to a session's context. At `SessionStart` the plugin answers with the group's notes, as paths relative to the session's folder; at `UserPromptSubmit`, with only the notes added and removed since. Each terminal remembers what its session was last told, which is also how the sidebar knows what is still waiting to be delivered. A helper terminal, which has its own task, is told nothing.
 
 **Terminal.** There's no native-addon PTY dependency (no `node-pty`, no Electron-ABI rebuild headaches). A small bundled Python script (`resources/pty_helper.py`) allocates a real pseudo-terminal via Python's stdlib and proxies bytes between the PTY and its own stdio; the plugin talks to it with a plain `child_process.spawn`. The terminal UI is `xterm.js`.
 

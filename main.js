@@ -32501,6 +32501,7 @@ var DEFAULT_SETTINGS = {
   hasSeenAgentFeaturesNews: false,
   hasSeenBrowserNews: false,
   hasSeenReviewNews: false,
+  hasSeenGroupNotesNews: false,
   groups: DEFAULT_GROUPS_DATA
 };
 function resolveSettings(saved) {
@@ -35980,6 +35981,26 @@ var TerminusPlugin = class extends import_obsidian46.Plugin {
     for (const view of this.groups.terminals()) view.refreshGroupColor();
     await this.revealSidebar(false);
     void this.checkPluginVersion();
+    void this.announceGroupNotes();
+  }
+  /**
+   * Once, after the update that made a Terminus group's notes reach Claude:
+   * an install whose groups came out of it holding notes (its linked notes,
+   * the notes open in its group tabs) is told, since its Claude sessions
+   * will now hear about them unasked. Runs after the groups start, which is
+   * when those notes are gathered. Anyone else just has it marked seen.
+   */
+  async announceGroupNotes() {
+    if (this.settings.hasSeenGroupNotesNews) return;
+    this.settings.hasSeenGroupNotesNews = true;
+    await this.saveSettings();
+    if (this.freshInstall || !this.settings.multiAgent.tellClaudeGroupNotes) return;
+    const withNotes = this.groupStore.list().filter((group) => group.notes.length > 0).length;
+    if (withNotes === 0) return;
+    new import_obsidian46.Notice(
+      `Terminus: Claude sessions in a Terminus group are now told the group's notes. ${withNotes === 1 ? "Your group has" : `${withNotes} of your groups have`} some, listed in the Terminus sidebar. Remove a note from a group to stop, or turn this off in Settings \u2192 Terminus.`,
+      15e3
+    );
   }
   /** Opens the Terminus sidebar in the left sidebar if it isn't open. */
   async revealSidebar(focus = true) {
