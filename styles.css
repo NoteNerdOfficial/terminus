@@ -1458,6 +1458,89 @@
   .terminus-activity-dot { animation: none; }
 }
 
+/* The offer to add a note just handed to Claude to the terminal's Terminus
+   group: same corner and surface as the activity chip, so it reads as a
+   control laid on the terminal. Above the chip when both are up. It never
+   takes focus (see NoteOfferChip). */
+.terminus-note-offer {
+  position: absolute;
+  right: var(--size-4-3);
+  bottom: var(--size-4-2);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  max-width: calc(100% - var(--size-4-6));
+  min-width: 0;
+  padding: var(--size-2-2) var(--size-2-2) var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-secondary);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-smaller);
+  user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 150ms;
+}
+
+.terminus-note-offer.is-shown {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+.terminus-activity.is-active ~ .terminus-note-offer {
+  bottom: calc(var(--size-4-2) + 34px);
+}
+
+.terminus-note-offer-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--terminus-offer-color, var(--interactive-accent));
+}
+
+.terminus-note-offer-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-normal);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.terminus-note-offer-add {
+  flex: none;
+  height: auto;
+  padding: 2px var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+}
+
+.terminus-note-offer-close {
+  flex: none;
+  padding: 2px;
+}
+
+.terminus-note-offer.is-done {
+  padding-inline-end: var(--size-4-2);
+}
+
+.terminus-note-offer-check {
+  display: flex;
+  color: var(--color-green);
+}
+
+.terminus-note-offer-check svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminus-note-offer { transition: none; }
+}
+
 /* Tooltip shown while hovering a linkified path/URL in terminal output.
    Positioned from the mouse coordinates the link provider hands us (see
    LinkTooltip in TerminalLinks.ts) rather than anchored to a cell, since a

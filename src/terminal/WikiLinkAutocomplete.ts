@@ -12,8 +12,9 @@ export interface WikiLinkAutocompleteOptions {
   xtermContainer: HTMLElement;
   getVaultBasePath: () => string;
   getInsertFormat: () => WikiLinkInsertFormat;
-  /** Writes the finally-resolved link/path text to the pty. */
-  onInsert: (text: string) => void;
+  /** Writes the finally-resolved link/path text to the pty; `file` is the
+   *  note it names. */
+  onInsert: (text: string, file: TFile) => void;
   /** Writes raw bytes to the pty exactly as if this class weren't
    *  intercepting anything -- used to flush a held "[" that turned out not
    *  to start a "[[", and to forward everything typed so far when the
@@ -165,7 +166,7 @@ export class WikiLinkAutocomplete {
     this.closePopover();
     this.active = false;
     if (!file) return;
-    this.opts.onInsert(this.resolveInsertText(file));
+    this.opts.onInsert(this.resolveInsertText(file), file);
   }
 
   private cancel(): void {

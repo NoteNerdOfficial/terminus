@@ -217,6 +217,7 @@ The notes in a Terminus group are the notes its Claude sessions are told about. 
 </p>
 
 - **Getting notes into a group.** Open a note in a group's tab, drag notes from the file explorer onto the group's card, or right-click notes in the file explorer: *Add to Terminus group*, or *Start Claude on these notes* to make a new group with them and a Claude terminal ready to go.
+- **Offered when you hand Claude a note.** Drag notes onto a terminal running Claude, or pick one with `[[`, and a small offer in the terminal's corner asks whether to add them to its Terminus group. It never takes the keyboard from you, fades by itself, and asks about each note once per session. That session already has the note in its prompt, so only the group's other sessions are told about it.
 - **What Claude is told.** When a session starts (a `/clear` or a resume included) it gets the list of the group's notes, as paths it can read when they bear on your request; it isn't asked to read them all up front. After that, each message you send carries only what changed: notes added, and notes taken out. A note added or removed while Claude is working is marked *adding* or *removing* until your next message delivers it.
 - **Closing a tab keeps the note.** A note whose tab is closed stays in the group, marked *not open*, and Claude still knows it. Only *Remove from Terminus group* (the × on its row, or the file menu) takes it out.
 - **Seen in the file explorer.** A group's notes get a dot in the group's colour.

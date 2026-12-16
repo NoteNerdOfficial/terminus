@@ -56,7 +56,9 @@ import { isSessionId, resumeCommand } from "../groups/forkSession";
 import { isOpenGroup } from "../state/GroupStore";
 import { savedDepth } from "../agentApi/policy";
 import { sessionStartContext } from "../agentApi/skill";
-import { parseObsidianFileUri } from "../groups/draggedFiles";
+import { draggedVaultFiles, parseObsidianFileUri } from "../groups/draggedFiles";
+import { NoteOfferChip } from "../groups/NoteOfferChip";
+import { notesToOffer } from "../groups/noteOffer";
 import { composeNotesContext, composeNotesDelta, joinContext, notePathDisplay } from "../groups/groupNotesContext";
 import { recordOpened, type OpenedFile, type OpenedKind } from "../groups/claudeOpened";
 import { HOOK_SETTINGS_FILE } from "../hooks/hookSpecs";
@@ -245,6 +247,9 @@ export class TerminalView extends ItemView {
    *  groups/claudeOpened.ts). Both start over with the session. */
   private readonly opened = new Map<string, OpenedFile>();
   private readonly openedHidden = new Set<string>();
+  /** Notes already offered for the group in this session (see offerNotes). */
+  private readonly offeredNotes = new Set<string>();
+  private noteOffer: NoteOfferChip | null = null;
   /** Set by setState when this view is a restored terminal whose saved
    *  session should be resumed once its shell is ready. */
   private resumeOnStart = false;
@@ -459,7 +464,10 @@ export class TerminalView extends ItemView {
       xtermContainer,
       getVaultBasePath: () => this.plugin.getVaultBasePath(),
       getInsertFormat: () => this.plugin.settings.wikiLinkInsertFormat,
-      onInsert: (text) => this.pty?.write(text),
+      onInsert: (text, file) => {
+        this.pty?.write(text);
+        this.offerNotes([file]);
+      },
       onPassthrough: (text) => this.pty?.write(text),
     });
     this.term.onData((data) => {
@@ -506,6 +514,10 @@ export class TerminalView extends ItemView {
     xtermContainer.addEventListener("drop", (evt) => this.handleDrop(evt));
 
     this.mountActivityIndicator(xtermContainer);
+    this.noteOffer = new NoteOfferChip(xtermContainer, {
+      onAdd: (paths) => this.addOfferedNotes(paths),
+      refocus: () => this.term?.focus(),
+    });
 
     this.addAction("pencil", "Rename terminal", () => void this.promptRename());
     this.addAction("palette", "Set terminal color", (evt) =>
@@ -894,6 +906,43 @@ export class TerminalView extends ItemView {
     if (known.length > 0) this.setToldNotes([...told, ...known]);
   }
 
+  /**
+   * Notes the user just handed this terminal's Claude session (dropped on
+   * it, or picked with `[[`): offers to add the ones that aren't group
+   * notes to its Terminus group. Only while Claude is running here, in a
+   * group, in Multi-agent; a note is offered once per session.
+   */
+  private offerNotes(files: readonly TFile[]): void {
+    const groupId = this.groupIdValue;
+    const group = groupId ? this.plugin.groupStore.get(groupId) : undefined;
+    if (this.plugin.experience !== "multi-agent" || !group || !this.noteOffer) return;
+    if (!this.plugin.agentSessionStore.get(this.token)?.running) return;
+    const paths = notesToOffer(
+      files.map((file) => file.path),
+      group.notes,
+      this.offeredNotes,
+      this.noteOffer.showing
+    );
+    if (paths.length === 0) return;
+    for (const path of paths) this.offeredNotes.add(path);
+    const byPath = new Map(files.map((file) => [file.path, file]));
+    this.noteOffer.show(
+      paths.map((path) => ({ path, name: byPath.get(path)?.basename ?? pathBasename(path) })),
+      group.name,
+      group.color
+    );
+  }
+
+  /** "Add" on the offer. This session already has the notes in its prompt,
+   *  so they aren't announced back to it; the group's other sessions hear
+   *  about them with their next message. */
+  private addOfferedNotes(paths: string[]): void {
+    const groupId = this.groupIdValue;
+    if (!groupId) return;
+    this.plugin.groupStore.addNotes(groupId, paths);
+    this.markNotesTold(paths);
+  }
+
   /** What this session read or edited in the vault, less what the user hid. */
   get claudeOpenedFiles(): OpenedFile[] {
     return [...this.opened.values()].filter((file) => !this.openedHidden.has(file.path));
@@ -937,6 +986,9 @@ export class TerminalView extends ItemView {
         this.hookedFiles.clear();
         this.shellSnapshots.clear();
         this.turnBaselines.clear();
+        // Nor been handed any notes.
+        this.offeredNotes.clear();
+        this.noteOffer?.hide();
         // The new session hasn't opened anything yet.
         if (this.opened.size > 0 || this.openedHidden.size > 0) {
           this.opened.clear();
@@ -1222,6 +1274,16 @@ export class TerminalView extends ItemView {
       return;
     }
 
+    // One vault file or several, from the file explorer or a tab: their
+    // paths, and the offer to add them to this terminal's group.
+    const vaultFiles = draggedVaultFiles(this.app, evt);
+    if (vaultFiles.length > 0) {
+      const base = this.plugin.getVaultBasePath();
+      this.pty?.write(vaultFiles.map((file) => shellQuoteIfNeeded(pathJoin(base, file.path))).join(" "));
+      this.offerNotes(vaultFiles);
+      return;
+    }
+
     const text = dataTransfer.getData("text/plain").trim();
     if (!text) return;
 
@@ -1266,6 +1328,8 @@ export class TerminalView extends ItemView {
     }
     this.clearActivity();
     this.activityEl = null;
+    this.noteOffer?.dispose();
+    this.noteOffer = null;
     this.activityLabelEl = null;
     // Explicitly before term.dispose() -- the addon holds a GPU context and
     // textures that shouldn't wait on GC, and closing terminals repeatedly
