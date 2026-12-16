@@ -19457,6 +19457,7 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
         return this.groupNotesUpdate(payload.cwd);
       case "SessionEnd":
         store.sessionEnded(this.token);
+        this.setToldNotes(null);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);
         break;
       case "PostToolUse":

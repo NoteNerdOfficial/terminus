@@ -1021,6 +1021,10 @@ export class TerminalView extends ItemView {
         return this.groupNotesUpdate(payload.cwd);
       case "SessionEnd":
         store.sessionEnded(this.token);
+        // Nothing is listening for note changes any more, so none is
+        // "adding" or "removing" on its account. A /clear's SessionStart
+        // follows at once with the full list.
+        this.setToldNotes(null);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);
         break;
       case "PostToolUse":
