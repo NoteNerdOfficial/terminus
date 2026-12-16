@@ -1,0 +1,101 @@
+/**
+ * What a Claude session in a Terminus group is told about the group's
+ * notes: the whole list when a session starts (SessionStart: a new session,
+ * a /clear, a resume, a compaction), and only what changed since then with
+ * each message the user sends (UserPromptSubmit). Both hooks' output goes
+ * into the session's context as is.
+ *
+ * Paths only, never content: Claude reads a note when it bears on the
+ * request. Pure, so it's tested without Obsidian.
+ */
+
+/** More than this and the list is cut, pointing at the sidebar for the rest:
+ *  a group's notes should never be able to flood a session's context. */
+export const MAX_LISTED_NOTES = 50;
+
+/** How a vault path is shown to Claude (see notePathDisplay). */
+export type NotePathDisplay = (vaultPath: string) => string;
+
+/**
+ * Shows vault paths the way the session can open them: relative to its
+ * working folder when the note is inside it, else absolute. A session started
+ * in a group's folder (not the vault root) would misread a vault-relative
+ * path.
+ */
+export function notePathDisplay(vaultBase: string, sessionCwd: string | null): NotePathDisplay {
+  const base = trimSlash(vaultBase);
+  const cwd = sessionCwd ? trimSlash(sessionCwd) : base;
+  return (vaultPath) => {
+    const absolute = `${base}/${vaultPath}`;
+    if (cwd === base) return vaultPath;
+    return absolute.startsWith(`${cwd}/`) ? absolute.slice(cwd.length + 1) : absolute;
+  };
+}
+
+/** The whole list, for SessionStart. Null when the group has no notes. */
+export function composeNotesContext(notes: readonly string[], display: NotePathDisplay): string | null {
+  if (notes.length === 0) return null;
+  return [
+    "The user is working on these notes, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
+    ...listed(notes, display),
+  ].join("\n");
+}
+
+/** What changed since the session was last told, for UserPromptSubmit.
+ *  Null when nothing did. */
+export function composeNotesDelta(told: readonly string[], current: readonly string[], display: NotePathDisplay): string | null {
+  const { added, removed } = diffNotes(told, current);
+  if (added.length === 0 && removed.length === 0) return null;
+  return [
+    "The user changed the notes in their Terminus group:",
+    ...cap(added, (p) => `+ ${display(p)}`),
+    ...cap(removed, (p) => `- ${display(p)} (no longer part of the work)`),
+  ].join("\n");
+}
+
+/** Notes in `current` but not `told`, and the other way round, each in
+ *  its list's order. */
+export function diffNotes(told: readonly string[], current: readonly string[]): { added: string[]; removed: string[] } {
+  const was = new Set(told);
+  const now = new Set(current);
+  return { added: current.filter((p) => !was.has(p)), removed: told.filter((p) => !now.has(p)) };
+}
+
+/**
+ * The group's changes that some running session hasn't been told yet, for
+ * the sidebar's "adding" and "removing" marks. `told` holds, for each running
+ * Claude session in the group, what it was last told. A note is still being
+ * added while any session hasn't heard of it, and still being removed while
+ * any session still has it.
+ */
+export function pendingNoteChanges(current: readonly string[], told: readonly (readonly string[])[]): { adding: string[]; removing: string[] } {
+  const adding = new Set<string>();
+  const removing = new Set<string>();
+  for (const list of told) {
+    const { added, removed } = diffNotes(list, current);
+    added.forEach((p) => adding.add(p));
+    removed.forEach((p) => removing.add(p));
+  }
+  return { adding: current.filter((p) => adding.has(p)), removing: [...removing] };
+}
+
+/** Joins hook output from more than one source, dropping the empty ones. */
+export function joinContext(...parts: (string | null | undefined)[]): string | null {
+  const present = parts.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+  return present.length > 0 ? present.join("\n\n") : null;
+}
+
+function listed(notes: readonly string[], display: NotePathDisplay): string[] {
+  return cap(notes, (p) => `- ${display(p)}`);
+}
+
+function cap(paths: readonly string[], line: (p: string) => string): string[] {
+  const shown = paths.slice(0, MAX_LISTED_NOTES).map(line);
+  const rest = paths.length - MAX_LISTED_NOTES;
+  if (rest > 0) shown.push(`…and ${rest} more (listed in the Terminus sidebar)`);
+  return shown;
+}
+
+function trimSlash(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}

@@ -10,6 +10,7 @@ import { forkCommand } from "./forkSession";
 import { addNoteMenuItems, moveTabCommand } from "./groupMenus";
 import { noteFile, noteStatus, startClaudeOnNote } from "./groupNotes";
 import { leafForPlacement, type OpenPlacement } from "../util/leafPlacement";
+import { isTerminusView, notesShownInGroups, tabsShowingNote, type GroupTab } from "./groupTabNotes";
 import type TerminusPlugin from "../main";
 
 /** Ungrouped, or a group id. */
@@ -57,9 +58,13 @@ export class GroupController {
     plugin.registerEvent(
       workspace.on("layout-change", () => {
         if (this.multiAgent) void this.loadDeferredTerminals();
+        this.syncTabNotes();
         this.applyVisibility();
       })
     );
+    // A group tab opening a file, a link followed inside one included,
+    // makes that file one of the group's notes.
+    plugin.registerEvent(workspace.on("file-open", () => this.syncTabNotes()));
     this.store.on("change", () => this.applyVisibility());
     // A note's menu (file list, tab, ⋯): Start Claude, and on a tab the
     // move items, in one section.
@@ -182,6 +187,9 @@ export class GroupController {
   async start(): Promise<void> {
     await this.loadDeferredTerminals();
     this.store.pruneTabs(this.liveLeafIds());
+    // Tabs grouped before groups had notes (or while Terminus was off)
+    // become the group's notes here.
+    this.syncTabNotes();
     // Snoozes that ran out while Obsidian was closed wake now.
     this.wakeDue();
     this.scheduleWake();
@@ -227,7 +235,52 @@ export class GroupController {
     const leafId = (leaf as WorkspaceLeaf & { id?: string }).id;
     if (!leafId || (!groupId && !stay)) return;
     this.store.setTabGroup(leafId, groupId);
+    this.syncTabNotes();
     if (!stay) this.revealGroupOf(leaf);
+  }
+
+  /** Every root tab, as the group-notes rules see it (see groupTabNotes).
+   *  The file comes from the view state, so a tab Obsidian hasn't loaded
+   *  yet (another group's, hidden at startup) still counts. Terminals are
+   *  skipped before their state is read: it carries their scrollback. */
+  private groupTabs(): GroupTab[] {
+    const tabs: GroupTab[] = [];
+    this.plugin.app.workspace.iterateRootLeaves((leaf) => {
+      const leafId = (leaf as WorkspaceLeaf & { id?: string }).id;
+      const viewType = leaf.view.getViewType();
+      if (!leafId || isTerminusView(viewType)) return;
+      const file = (leaf.getViewState().state as { file?: unknown } | undefined)?.file;
+      tabs.push({ leafId, groupId: this.store.tabGroup(leafId) ?? null, viewType, file: typeof file === "string" ? file : null });
+    });
+    return tabs;
+  }
+
+  /** Makes each file a group's tabs show one of its notes (see
+   *  groupTabNotes). Run on the events that put a file in a group tab --
+   *  a tab opening a file, a tab moving into a group, the layout loading --
+   *  and cheap: a pass over the open tabs, saving only when a note is new. */
+  syncTabNotes(): void {
+    if (!this.multiAgent) return;
+    const { vault } = this.plugin.app;
+    const shown = notesShownInGroups(this.groupTabs(), (path) => vault.getAbstractFileByPath(path) instanceof TFile);
+    for (const [groupId, paths] of shown) this.store.addNotes(groupId, paths);
+  }
+
+  /** Takes a note out of a group. Its tabs in that group stay open but
+   *  leave the group, so the note doesn't rejoin the moment it's removed. */
+  removeNoteFromGroup(groupId: string, path: string): void {
+    for (const leafId of tabsShowingNote(this.groupTabs(), groupId, path)) this.store.setTabGroup(leafId, null);
+    this.store.removeNote(groupId, path);
+  }
+
+  /** Opens one of a group's notes (one whose tab was closed, say) in a new
+   *  tab in that group. */
+  async openGroupNote(groupId: string, path: string): Promise<void> {
+    const file = this.plugin.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || !this.store.get(groupId)) return;
+    const leaf = this.plugin.app.workspace.getLeaf("tab");
+    await leaf.openFile(file);
+    this.addTabToGroup(leaf, groupId);
   }
 
   /** Selects the group a tab belongs to, if it's another one. */
@@ -411,7 +464,7 @@ export class GroupController {
   removeEmptyGroups(): void {
     const used = new Set(this.terminals().map((view) => view.groupId));
     for (const group of this.store.list()) {
-      if (used.has(group.id) || group.note || this.tabsIn(group.id).length > 0) continue;
+      if (used.has(group.id) || group.note || group.notes.length > 0 || this.tabsIn(group.id).length > 0) continue;
       this.store.remove(group.id);
     }
   }

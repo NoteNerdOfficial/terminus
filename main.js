@@ -17475,6 +17475,7 @@ function resolveGroupsData(saved) {
       nameSource: isNameSource(g2.nameSource) ? g2.nameSource : /^Group \d+$/.test(g2.name) ? "placeholder" : "user",
       folder: typeof g2.folder === "string" ? g2.folder : null,
       note: typeof g2.note === "string" ? g2.note : null,
+      notes: resolveNotes(g2.notes, typeof g2.note === "string" ? g2.note : null),
       collapsed: g2.collapsed === true,
       settledAt: typeof g2.settledAt === "number" ? g2.settledAt : null,
       snoozedUntil: typeof g2.snoozedUntil === "number" ? g2.snoozedUntil : null,
@@ -17486,6 +17487,18 @@ function resolveGroupsData(saved) {
     tabGroups: isStringRecord(s15.tabGroups) ? s15.tabGroups : {},
     nextNumber: typeof s15.nextNumber === "number" && s15.nextNumber >= 1 ? s15.nextNumber : groups.length + 1
   };
+}
+function resolveNotes(saved, main) {
+  const paths = Array.isArray(saved) ? saved.filter((p2) => typeof p2 === "string" && p2.length > 0) : [];
+  return withMainFirst([...new Set(paths)], main);
+}
+function withMainFirst(notes, main) {
+  return main ? [main, ...notes.filter((p2) => p2 !== main)] : notes;
+}
+function movedPath(path, oldPath, newPath) {
+  if (path === oldPath) return newPath;
+  if (!path.startsWith(`${oldPath}/`)) return void 0;
+  return newPath === null ? null : `${newPath}${path.slice(oldPath.length)}`;
 }
 function isNameSource(value) {
   return typeof value === "string" && ["placeholder", "folder", "branch", "prompt", "claude", "note", "user"].includes(value);
@@ -17521,6 +17534,7 @@ var GroupStore = class extends TypedEmitter {
       color: (_a7 = this.palette[(n - 1) % this.palette.length]) != null ? _a7 : "",
       folder: null,
       note: null,
+      notes: [],
       collapsed: false,
       settledAt: null,
       snoozedUntil: null,
@@ -17628,20 +17642,62 @@ var GroupStore = class extends TypedEmitter {
     group.snoozedUntil = null;
     group.snoozedAt = null;
   }
+  /** Makes `path` the group's main note, adding it to its notes if need be.
+   *  Null unlinks the main note; it stays one of the group's notes. */
   setNote(id, path) {
     const group = this.get(id);
     if (!group || group.note === path) return;
     group.note = path;
+    group.notes = withMainFirst(group.notes, path);
     this.changed();
   }
-  /** Follows a linked note's rename (or deletion, with null). */
+  notesOf(id) {
+    var _a7, _b;
+    return (_b = (_a7 = this.get(id)) == null ? void 0 : _a7.notes) != null ? _b : [];
+  }
+  /** The groups a note is in: a note may be in several. */
+  groupsWithNote(path) {
+    return this.data.groups.filter((g2) => g2.notes.includes(path));
+  }
+  /** Adds notes to a group, skipping any it already has. Returns the paths
+   *  actually added. */
+  addNotes(id, paths) {
+    const group = this.get(id);
+    if (!group) return [];
+    const added = [...new Set(paths)].filter((p2) => p2.length > 0 && !group.notes.includes(p2));
+    if (added.length === 0) return [];
+    group.notes = [...group.notes, ...added];
+    this.changed();
+    return added;
+  }
+  /** Takes a note out of a group. Removing the main note unlinks it too;
+   *  the group keeps its name. */
+  removeNote(id, path) {
+    const group = this.get(id);
+    if (!group || !group.notes.includes(path)) return false;
+    group.notes = group.notes.filter((p2) => p2 !== path);
+    if (group.note === path) group.note = null;
+    this.changed();
+    return true;
+  }
+  /** Follows a note's (or a folder's) rename, or its deletion with null,
+   *  in every group's main note and notes. */
   noteMoved(oldPath, newPath) {
     let changed = false;
     for (const group of this.data.groups) {
-      if (group.note === oldPath) {
-        group.note = newPath;
+      const main = group.note === null ? void 0 : movedPath(group.note, oldPath, newPath);
+      if (main !== void 0) {
+        group.note = main;
         changed = true;
       }
+      const notes = [];
+      for (const path of group.notes) {
+        const moved = movedPath(path, oldPath, newPath);
+        if (moved !== void 0) changed = true;
+        const next = moved === void 0 ? path : moved;
+        if (next !== null && !notes.includes(next)) notes.push(next);
+      }
+      group.notes = withMainFirst(notes, group.note);
     }
     if (changed) this.changed();
   }
@@ -21892,7 +21948,7 @@ function isUnderPath(path, folder) {
   const base = folder.replace(/[\\/]+$/, "");
   return base !== "" && (path.startsWith(`${base}/`) || path.startsWith(`${base}\\`));
 }
-function movedPath(path, from, to) {
+function movedPath2(path, from, to) {
   if (!isUnderPath(path, from)) return null;
   return to + path.slice(from.replace(/[\\/]+$/, "").length);
 }
@@ -29977,6 +30033,25 @@ function leafForPlacement(workspace, placement) {
   }
 }
 
+// src/groups/groupTabNotes.ts
+function isTerminusView(viewType) {
+  return viewType.startsWith("terminus-");
+}
+function notesShownInGroups(tabs, isVaultFile) {
+  var _a7;
+  const byGroup = /* @__PURE__ */ new Map();
+  for (const tab of tabs) {
+    if (!tab.groupId || !tab.file || isTerminusView(tab.viewType) || !isVaultFile(tab.file)) continue;
+    const list = (_a7 = byGroup.get(tab.groupId)) != null ? _a7 : [];
+    if (!list.includes(tab.file)) list.push(tab.file);
+    byGroup.set(tab.groupId, list);
+  }
+  return byGroup;
+}
+function tabsShowingNote(tabs, groupId, path) {
+  return tabs.filter((t) => t.groupId === groupId && t.file === path && !isTerminusView(t.viewType)).map((t) => t.leafId);
+}
+
 // src/groups/GroupController.ts
 var GroupController = class {
   constructor(plugin) {
@@ -30005,9 +30080,11 @@ var GroupController = class {
     plugin.registerEvent(
       workspace.on("layout-change", () => {
         if (this.multiAgent) void this.loadDeferredTerminals();
+        this.syncTabNotes();
         this.applyVisibility();
       })
     );
+    plugin.registerEvent(workspace.on("file-open", () => this.syncTabNotes()));
     this.store.on("change", () => this.applyVisibility());
     plugin.registerEvent(
       workspace.on("file-menu", (menu, file, source, leaf) => {
@@ -30124,6 +30201,7 @@ var GroupController = class {
   async start() {
     await this.loadDeferredTerminals();
     this.store.pruneTabs(this.liveLeafIds());
+    this.syncTabNotes();
     this.wakeDue();
     this.scheduleWake();
     this.applyVisibility();
@@ -30165,7 +30243,49 @@ var GroupController = class {
     const leafId = leaf.id;
     if (!leafId || !groupId && !stay) return;
     this.store.setTabGroup(leafId, groupId);
+    this.syncTabNotes();
     if (!stay) this.revealGroupOf(leaf);
+  }
+  /** Every root tab, as the group-notes rules see it (see groupTabNotes).
+   *  The file comes from the view state, so a tab Obsidian hasn't loaded
+   *  yet (another group's, hidden at startup) still counts. Terminals are
+   *  skipped before their state is read: it carries their scrollback. */
+  groupTabs() {
+    const tabs = [];
+    this.plugin.app.workspace.iterateRootLeaves((leaf) => {
+      var _a7, _b;
+      const leafId = leaf.id;
+      const viewType = leaf.view.getViewType();
+      if (!leafId || isTerminusView(viewType)) return;
+      const file = (_a7 = leaf.getViewState().state) == null ? void 0 : _a7.file;
+      tabs.push({ leafId, groupId: (_b = this.store.tabGroup(leafId)) != null ? _b : null, viewType, file: typeof file === "string" ? file : null });
+    });
+    return tabs;
+  }
+  /** Makes each file a group's tabs show one of its notes (see
+   *  groupTabNotes). Run on the events that put a file in a group tab --
+   *  a tab opening a file, a tab moving into a group, the layout loading --
+   *  and cheap: a pass over the open tabs, saving only when a note is new. */
+  syncTabNotes() {
+    if (!this.multiAgent) return;
+    const { vault } = this.plugin.app;
+    const shown = notesShownInGroups(this.groupTabs(), (path) => vault.getAbstractFileByPath(path) instanceof import_obsidian28.TFile);
+    for (const [groupId, paths] of shown) this.store.addNotes(groupId, paths);
+  }
+  /** Takes a note out of a group. Its tabs in that group stay open but
+   *  leave the group, so the note doesn't rejoin the moment it's removed. */
+  removeNoteFromGroup(groupId, path) {
+    for (const leafId of tabsShowingNote(this.groupTabs(), groupId, path)) this.store.setTabGroup(leafId, null);
+    this.store.removeNote(groupId, path);
+  }
+  /** Opens one of a group's notes (one whose tab was closed, say) in a new
+   *  tab in that group. */
+  async openGroupNote(groupId, path) {
+    const file = this.plugin.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof import_obsidian28.TFile) || !this.store.get(groupId)) return;
+    const leaf = this.plugin.app.workspace.getLeaf("tab");
+    await leaf.openFile(file);
+    this.addTabToGroup(leaf, groupId);
   }
   /** Selects the group a tab belongs to, if it's another one. */
   revealGroupOf(leaf) {
@@ -30324,7 +30444,7 @@ var GroupController = class {
   removeEmptyGroups() {
     const used = new Set(this.terminals().map((view) => view.groupId));
     for (const group of this.store.list()) {
-      if (used.has(group.id) || group.note || this.tabsIn(group.id).length > 0) continue;
+      if (used.has(group.id) || group.note || group.notes.length > 0 || this.tabsIn(group.id).length > 0) continue;
       this.store.remove(group.id);
     }
   }
@@ -33792,13 +33912,13 @@ var AgentBrowser = class {
       const from = (0, import_terminus_node_bridge37.pathJoin)(base, oldPath);
       const to2 = (0, import_terminus_node_bridge37.pathJoin)(base, newPath);
       for (const note of this.review.fromSource(from)) {
-        const source = movedPath(note.sourcePath, from, to2);
+        const source = movedPath2(note.sourcePath, from, to2);
         if (source === null) continue;
         const served = servedPageMoved(note, source);
         if (served) {
           moves.push({ id: note.id, ...served, sourcePath: source });
         } else {
-          const where = (_b = movedPath((_a7 = this.vaultRelative(note.sourcePath)) != null ? _a7 : oldPath, oldPath, newPath)) != null ? _b : newPath;
+          const where = (_b = movedPath2((_a7 = this.vaultRelative(note.sourcePath)) != null ? _a7 : oldPath, oldPath, newPath)) != null ? _b : newPath;
           lost.set(where, [...(_c2 = lost.get(where)) != null ? _c2 : [], note.id]);
         }
       }
@@ -33807,7 +33927,7 @@ var AgentBrowser = class {
     for (const note of this.review.all()) {
       const to2 = ((_d = note.orphaned) == null ? void 0 : _d.why) === "moved" ? note.orphaned.to : void 0;
       if (to2 === void 0) continue;
-      const now = movedPath(to2, oldPath, newPath);
+      const now = movedPath2(to2, oldPath, newPath);
       if (now === null) continue;
       if (note.sourcePath && this.vaultRelative(note.sourcePath) === now) home.push(note.id);
       else lost.set(now, [...(_e4 = lost.get(now)) != null ? _e4 : [], note.id]);

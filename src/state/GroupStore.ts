@@ -16,8 +16,15 @@ export interface TerminalGroup {
   color: string;
   /** Where its new terminals start; null for the vault folder. */
   folder: string | null;
-  /** The linked note's vault path (see groupNotes.ts); null for none. */
+  /** The linked note's vault path (see groupNotes.ts); null for none. Shown
+   *  as the group's main note: it names the group and gives it a status,
+   *  and is always one of `notes`. */
   note: string | null;
+  /** The notes the group is about, as vault paths, main note first, then in
+   *  the order they were added. Every Claude session in the group is told
+   *  about them. A note stays here when its tab closes; only removing it
+   *  from the group takes it out. */
+  notes: string[];
   /** Folded in the sidebar: only its row shows. */
   collapsed: boolean;
   /** When the user put it away as done (Settle), or null. A settled group
@@ -77,6 +84,7 @@ export function resolveGroupsData(saved: unknown): GroupsData {
       nameSource: isNameSource(g.nameSource) ? g.nameSource : /^Group \d+$/.test(g.name) ? "placeholder" : "user",
       folder: typeof g.folder === "string" ? g.folder : null,
       note: typeof g.note === "string" ? g.note : null,
+      notes: resolveNotes(g.notes, typeof g.note === "string" ? g.note : null),
       collapsed: g.collapsed === true,
       settledAt: typeof g.settledAt === "number" ? g.settledAt : null,
       snoozedUntil: typeof g.snoozedUntil === "number" ? g.snoozedUntil : null,
@@ -88,6 +96,27 @@ export function resolveGroupsData(saved: unknown): GroupsData {
     tabGroups: isStringRecord(s.tabGroups) ? s.tabGroups : {},
     nextNumber: typeof s.nextNumber === "number" && s.nextNumber >= 1 ? s.nextNumber : groups.length + 1,
   };
+}
+
+/** A group's notes from saved data: strings only, each once, with the main
+ *  note first. Groups from before notes had only their linked note. */
+function resolveNotes(saved: unknown, main: string | null): string[] {
+  const paths = Array.isArray(saved) ? saved.filter((p): p is string => typeof p === "string" && p.length > 0) : [];
+  return withMainFirst([...new Set(paths)], main);
+}
+
+/** `notes` with `main` (when there is one) moved or added to the front. */
+function withMainFirst(notes: string[], main: string | null): string[] {
+  return main ? [main, ...notes.filter((p) => p !== main)] : notes;
+}
+
+/** Where a path ends up after `oldPath` was renamed to `newPath` (null:
+ *  deleted). A folder's rename moves everything under it. Undefined when
+ *  the rename doesn't touch it. */
+function movedPath(path: string, oldPath: string, newPath: string | null): string | null | undefined {
+  if (path === oldPath) return newPath;
+  if (!path.startsWith(`${oldPath}/`)) return undefined;
+  return newPath === null ? null : `${newPath}${path.slice(oldPath.length)}`;
 }
 
 function isNameSource(value: unknown): value is NameSource {
@@ -139,6 +168,7 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
       color: this.palette[(n - 1) % this.palette.length] ?? "",
       folder: null,
       note: null,
+      notes: [],
       collapsed: false,
       settledAt: null,
       snoozedUntil: null,
@@ -261,21 +291,66 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
     group.snoozedAt = null;
   }
 
+  /** Makes `path` the group's main note, adding it to its notes if need be.
+   *  Null unlinks the main note; it stays one of the group's notes. */
   setNote(id: string, path: string | null): void {
     const group = this.get(id);
     if (!group || group.note === path) return;
     group.note = path;
+    group.notes = withMainFirst(group.notes, path);
     this.changed();
   }
 
-  /** Follows a linked note's rename (or deletion, with null). */
+  notesOf(id: string | null | undefined): readonly string[] {
+    return this.get(id)?.notes ?? [];
+  }
+
+  /** The groups a note is in: a note may be in several. */
+  groupsWithNote(path: string): TerminalGroup[] {
+    return this.data.groups.filter((g) => g.notes.includes(path));
+  }
+
+  /** Adds notes to a group, skipping any it already has. Returns the paths
+   *  actually added. */
+  addNotes(id: string, paths: readonly string[]): string[] {
+    const group = this.get(id);
+    if (!group) return [];
+    const added = [...new Set(paths)].filter((p) => p.length > 0 && !group.notes.includes(p));
+    if (added.length === 0) return [];
+    group.notes = [...group.notes, ...added];
+    this.changed();
+    return added;
+  }
+
+  /** Takes a note out of a group. Removing the main note unlinks it too;
+   *  the group keeps its name. */
+  removeNote(id: string, path: string): boolean {
+    const group = this.get(id);
+    if (!group || !group.notes.includes(path)) return false;
+    group.notes = group.notes.filter((p) => p !== path);
+    if (group.note === path) group.note = null;
+    this.changed();
+    return true;
+  }
+
+  /** Follows a note's (or a folder's) rename, or its deletion with null,
+   *  in every group's main note and notes. */
   noteMoved(oldPath: string, newPath: string | null): void {
     let changed = false;
     for (const group of this.data.groups) {
-      if (group.note === oldPath) {
-        group.note = newPath;
+      const main = group.note === null ? undefined : movedPath(group.note, oldPath, newPath);
+      if (main !== undefined) {
+        group.note = main;
         changed = true;
       }
+      const notes: string[] = [];
+      for (const path of group.notes) {
+        const moved = movedPath(path, oldPath, newPath);
+        if (moved !== undefined) changed = true;
+        const next = moved === undefined ? path : moved;
+        if (next !== null && !notes.includes(next)) notes.push(next);
+      }
+      group.notes = withMainFirst(notes, group.note);
     }
     if (changed) this.changed();
   }
