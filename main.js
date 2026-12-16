@@ -17770,6 +17770,84 @@ var GroupStore = class extends TypedEmitter {
 
 // src/groups/groupNotes.ts
 var import_obsidian8 = require("obsidian");
+
+// src/groups/groupNotesContext.ts
+var MAX_LISTED_NOTES = 50;
+function notePathDisplay(vaultBase, sessionCwd) {
+  const base = trimSlash(vaultBase);
+  const cwd = sessionCwd ? trimSlash(sessionCwd) : base;
+  return (vaultPath) => {
+    const absolute = `${base}/${vaultPath}`;
+    if (cwd === base) return vaultPath;
+    return absolute.startsWith(`${cwd}/`) ? absolute.slice(cwd.length + 1) : absolute;
+  };
+}
+function composeNotesContext(notes, display) {
+  if (notes.length === 0) return null;
+  return [
+    "The user is working on these notes, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
+    ...listed(notes, display)
+  ].join("\n");
+}
+function composeNotesDelta(told, current, display) {
+  const { added, removed } = diffNotes(told, current);
+  if (added.length === 0 && removed.length === 0) return null;
+  return [
+    "The user changed the notes in their Terminus group:",
+    ...cap(added, (p2) => `+ ${display(p2)}`),
+    ...cap(removed, (p2) => `- ${display(p2)} (no longer part of the work)`)
+  ].join("\n");
+}
+function diffNotes(told, current) {
+  const was = new Set(told);
+  const now = new Set(current);
+  return { added: current.filter((p2) => !was.has(p2)), removed: told.filter((p2) => !now.has(p2)) };
+}
+function pendingNoteChanges(current, told) {
+  const adding = /* @__PURE__ */ new Set();
+  const removing = /* @__PURE__ */ new Set();
+  for (const list of told) {
+    const { added, removed } = diffNotes(list, current);
+    added.forEach((p2) => adding.add(p2));
+    removed.forEach((p2) => removing.add(p2));
+  }
+  return { adding: current.filter((p2) => adding.has(p2)), removing: [...removing] };
+}
+function joinContext(...parts) {
+  const present = parts.filter((p2) => typeof p2 === "string" && p2.trim().length > 0);
+  return present.length > 0 ? present.join("\n\n") : null;
+}
+function listed(notes, display) {
+  return cap(notes, (p2) => `- ${display(p2)}`);
+}
+function cap(paths, line) {
+  const shown = paths.slice(0, MAX_LISTED_NOTES).map(line);
+  const rest = paths.length - MAX_LISTED_NOTES;
+  if (rest > 0) shown.push(`\u2026and ${rest} more (listed in the Terminus sidebar)`);
+  return shown;
+}
+function trimSlash(path) {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+function startPrompt(paths, toldAsContext) {
+  if (paths.length === 0) return "";
+  if (!toldAsContext) {
+    return paths.length === 1 ? `Read ${paths[0]} and let's work on it.` : `Read ${listWords(paths)} and let's work on them.`;
+  }
+  const names = paths.map(noteName);
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more notes`] : names;
+  return `Let's work on ${listWords(shown)}.`;
+}
+function listWords(items) {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+function noteName(path) {
+  var _a7;
+  return ((_a7 = path.split("/").pop()) != null ? _a7 : path).replace(/\.md$/, "");
+}
+
+// src/groups/groupNotes.ts
 var NOTE_STATUSES = ["active", "review", "parked", "done"];
 function isNoteStatus(value) {
   return typeof value === "string" && NOTE_STATUSES.includes(value);
@@ -17814,17 +17892,33 @@ async function openGroupNote(plugin, groupId) {
   await leaf.openFile(file);
   plugin.groups.addTabToGroup(leaf, groupId);
 }
-async function startClaudeOnNote(plugin, file) {
+async function startClaudeOnNotes(plugin, files) {
+  if (files.length === 0) return;
   const group = plugin.groupStore.create();
-  await linkNote(plugin, group.id, file);
-  await plugin.groups.newTerminal(group.id, true, { command: "claude", prompt: `Read ${file.path} and let's work on it.` });
+  const main = files.find((f) => f.extension === "md");
+  if (main) await linkNote(plugin, group.id, main);
+  plugin.groupStore.addNotes(group.id, files.map((f) => f.path));
+  const prompt = startPrompt(
+    files.map((f) => f.path),
+    plugin.settings.multiAgent.tellClaudeGroupNotes
+  );
+  await plugin.groups.newTerminal(group.id, true, { command: "claude", prompt });
   await plugin.groups.selectGroup(group.id);
+}
+function startClaudeOnNote(plugin, file) {
+  return startClaudeOnNotes(plugin, [file]);
+}
+function linkedNotesNotInGroup(plugin, groupId, main) {
+  var _a7;
+  const inGroup = new Set(plugin.groupStore.notesOf(groupId));
+  const links = Object.keys((_a7 = plugin.app.metadataCache.resolvedLinks[main.path]) != null ? _a7 : {});
+  return links.map((path) => plugin.app.vault.getAbstractFileByPath(path)).filter((f) => f instanceof import_obsidian8.TFile && f.path !== main.path && !inGroup.has(f.path));
 }
 var NoteSuggestModal = class extends import_obsidian8.FuzzySuggestModal {
   constructor(plugin, onPick) {
     super(plugin.app);
     this.onPick = onPick;
-    this.setPlaceholder("Note to link to this group");
+    this.setPlaceholder("Main note for this Terminus group");
   }
   getItems() {
     return this.app.vault.getMarkdownFiles();
@@ -17906,6 +18000,14 @@ function wakeLabel(until, now = Date.now()) {
 }
 
 // src/groups/groupMenus.ts
+function groupLabel(host, group) {
+  return host === "obsidian" ? `Terminus group \u201C${group.name}\u201D` : group.name;
+}
+function tabPath(leaf) {
+  var _a7;
+  const file = (_a7 = leaf.getViewState().state) == null ? void 0 : _a7.file;
+  return typeof file === "string" ? file : null;
+}
 function subjectGroup(plugin, subject) {
   var _a7;
   if ("tab" in subject) {
@@ -17919,8 +18021,14 @@ function subjectGroup(plugin, subject) {
   return groups.size === 1 ? [...groups][0] : void 0;
 }
 function moveSubject(plugin, subject, target) {
-  if ("tab" in subject) plugin.groups.addTabToGroup(subject.tab, target, true);
-  else plugin.groups.moveTerminals(subject.terminals, target);
+  if (!("tab" in subject)) {
+    plugin.groups.moveTerminals(subject.terminals, target);
+    return;
+  }
+  const current = subjectGroup(plugin, subject);
+  const path = tabPath(subject.tab);
+  if (current && path && current !== target) plugin.groups.removeNoteFromGroup(current, path);
+  plugin.groups.addTabToGroup(subject.tab, target, true);
 }
 function moveToNewGroup(plugin, terminals) {
   void plugin.groups.createGroup(terminals).then(async (group) => {
@@ -17928,7 +18036,7 @@ function moveToNewGroup(plugin, terminals) {
     return (_a7 = await plugin.revealSidebar()) == null ? void 0 : _a7.startRename(group.id);
   });
 }
-function addMoveItems(menu, plugin, subject, onDone) {
+function addMoveItems(menu, plugin, subject, onDone, host = "terminus") {
   const current = subjectGroup(plugin, subject);
   const done = (fn3) => () => {
     onDone == null ? void 0 : onDone();
@@ -17937,18 +18045,18 @@ function addMoveItems(menu, plugin, subject, onDone) {
   for (const group of plugin.groupStore.list()) {
     menu.addItem((item) => {
       var _a7;
-      item.setTitle(`Move to ${group.name}`).setIcon("folder-input").setChecked(current === group.id).onClick(done(() => moveSubject(plugin, subject, group.id)));
+      item.setTitle(`Move to ${groupLabel(host, group)}`).setIcon("folder-input").setChecked(current === group.id).onClick(done(() => moveSubject(plugin, subject, group.id)));
       (_a7 = item.setIconColor) == null ? void 0 : _a7.call(item, group.color);
     });
   }
   if ("terminals" in subject) {
     menu.addItem(
-      (item) => item.setTitle("Move to new group").setIcon("folder-plus").onClick(done(() => moveToNewGroup(plugin, subject.terminals)))
+      (item) => item.setTitle(host === "obsidian" ? "Move to new Terminus group" : "Move to new group").setIcon("folder-plus").onClick(done(() => moveToNewGroup(plugin, subject.terminals)))
     );
   }
   if (current) {
     menu.addItem(
-      (item) => item.setTitle("Remove from group").setIcon("folder-output").onClick(done(() => moveSubject(plugin, subject, null)))
+      (item) => item.setTitle(host === "obsidian" ? "Remove from Terminus group" : "Remove from group").setIcon("folder-output").onClick(done(() => moveSubject(plugin, subject, null)))
     );
   }
 }
@@ -17974,16 +18082,55 @@ function addDelegateItem(menu, plugin, view) {
 }
 function addNoteMenuItems(menu, plugin, file, leaf) {
   const note = noteFile(plugin, file.path);
-  const startable = (note == null ? void 0 : note.extension) === "md";
-  const movable = !!leaf && !(leaf.view instanceof TerminalView) && plugin.groupStore.list().length > 0;
-  if (!startable && !movable) return;
+  if (!note) return;
   menu.addSeparator();
-  if (note && startable) {
+  if (note.extension === "md") {
     menu.addItem(
-      (item) => item.setTitle("Start Claude on this note").setIcon("square-terminal").onClick(() => void startClaudeOnNote(plugin, note))
+      (item) => item.setTitle("Start Claude on this note").setIcon("square-terminal").onClick(() => void startClaudeOnNotes(plugin, [note]))
     );
   }
-  if (movable && leaf) addMoveItems(menu, plugin, { tab: leaf });
+  if (!leaf) {
+    addGroupNoteItems(menu, plugin, [note]);
+  } else if (!(leaf.view instanceof TerminalView) && plugin.groupStore.list().length > 0) {
+    addMoveItems(menu, plugin, { tab: leaf }, void 0, "obsidian");
+  }
+}
+function addFilesMenuItems(menu, plugin, files) {
+  if (files.length === 0) return;
+  menu.addSeparator();
+  menu.addItem(
+    (item) => item.setTitle(`Start Claude on these ${files.length} notes`).setIcon("square-terminal").onClick(() => void startClaudeOnNotes(plugin, files))
+  );
+  addGroupNoteItems(menu, plugin, files);
+}
+function addGroupNoteItems(menu, plugin, files) {
+  const { groupStore } = plugin;
+  const groups = groupStore.list();
+  if (groups.length === 0) return;
+  const paths = files.map((f) => f.path);
+  const missingFrom = (group) => paths.some((p2) => !group.notes.includes(p2));
+  const active = groupStore.get(groupStore.activeGroupId);
+  if (active && missingFrom(active)) {
+    menu.addItem((item) => {
+      item.setTitle(`Add to ${groupLabel("obsidian", active)}`).setIcon("folder-input").onClick(() => groupStore.addNotes(active.id, paths));
+    });
+  }
+  if (groups.some((g2) => g2.id !== (active == null ? void 0 : active.id) && missingFrom(g2))) {
+    menu.addItem(
+      (item) => item.setTitle("Add to Terminus group\u2026").setIcon("folder-input").onClick(
+        () => new GroupSuggestModal(plugin, "Add to Terminus group", { mode: "move" }, (choice) => {
+          if (choice.kind === "group" && choice.target) groupStore.addNotes(choice.target, paths);
+        }).open()
+      )
+    );
+  }
+  for (const group of groups) {
+    const inIt = paths.filter((p2) => group.notes.includes(p2));
+    if (inIt.length === 0) continue;
+    menu.addItem((item) => {
+      item.setTitle(`Remove from ${groupLabel("obsidian", group)}`).setIcon("folder-output").onClick(() => inIt.forEach((p2) => plugin.groups.removeNoteFromGroup(group.id, p2)));
+    });
+  }
 }
 function showGroupMenu(evt, plugin, group, anchor, actions) {
   const menu = new TerminusMenu();
@@ -17996,16 +18143,22 @@ function showGroupMenu(evt, plugin, group, anchor, actions) {
   );
   menu.addSeparator();
   const note = noteFile(plugin, group.note);
+  const pickMain = () => new NoteSuggestModal(plugin, (file) => void linkNote(plugin, group.id, file)).open();
   if (note) {
-    menu.addItem((item) => item.setTitle("Open note").setIcon("file-text").onClick(() => void openGroupNote(plugin, group.id)));
+    menu.addItem((item) => item.setTitle("Open main note").setIcon("file-text").onClick(() => void openGroupNote(plugin, group.id)));
     menu.addItem(
       (item) => item.setTitle("Note status\u2026").setIcon("list-checks").onClick(() => new NoteStatusModal(plugin, noteStatus(plugin, note), (status) => void setNoteStatus(plugin, note, status)).open())
     );
-    menu.addItem((item) => item.setTitle("Unlink note").setIcon("unlink").onClick(() => plugin.groupStore.setNote(group.id, null)));
+    const linked = linkedNotesNotInGroup(plugin, group.id, note);
+    if (linked.length > 0) {
+      menu.addItem(
+        (item) => item.setTitle(`Add the ${linked.length === 1 ? "note" : `${linked.length} notes`} \u201C${note.basename}\u201D links to`).setIcon("link").onClick(() => plugin.groupStore.addNotes(group.id, linked.map((f) => f.path)))
+      );
+    }
+    menu.addItem((item) => item.setTitle("Change main note\u2026").setIcon("star").onClick(pickMain));
+    menu.addItem((item) => item.setTitle("Clear main note").setIcon("star-off").onClick(() => plugin.groupStore.setNote(group.id, null)));
   } else {
-    menu.addItem(
-      (item) => item.setTitle("Link to note\u2026").setIcon("link").onClick(() => new NoteSuggestModal(plugin, (file) => void linkNote(plugin, group.id, file)).open())
-    );
+    menu.addItem((item) => item.setTitle("Set main note\u2026").setIcon("star").onClick(pickMain));
   }
   menu.addSeparator();
   if (isOpenGroup(group)) {
@@ -18416,65 +18569,6 @@ function draggedVaultFiles(app, evt) {
     if (found instanceof import_obsidian11.TFile && !files.includes(found)) files.push(found);
   }
   return files;
-}
-
-// src/groups/groupNotesContext.ts
-var MAX_LISTED_NOTES = 50;
-function notePathDisplay(vaultBase, sessionCwd) {
-  const base = trimSlash(vaultBase);
-  const cwd = sessionCwd ? trimSlash(sessionCwd) : base;
-  return (vaultPath) => {
-    const absolute = `${base}/${vaultPath}`;
-    if (cwd === base) return vaultPath;
-    return absolute.startsWith(`${cwd}/`) ? absolute.slice(cwd.length + 1) : absolute;
-  };
-}
-function composeNotesContext(notes, display) {
-  if (notes.length === 0) return null;
-  return [
-    "The user is working on these notes, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
-    ...listed(notes, display)
-  ].join("\n");
-}
-function composeNotesDelta(told, current, display) {
-  const { added, removed } = diffNotes(told, current);
-  if (added.length === 0 && removed.length === 0) return null;
-  return [
-    "The user changed the notes in their Terminus group:",
-    ...cap(added, (p2) => `+ ${display(p2)}`),
-    ...cap(removed, (p2) => `- ${display(p2)} (no longer part of the work)`)
-  ].join("\n");
-}
-function diffNotes(told, current) {
-  const was = new Set(told);
-  const now = new Set(current);
-  return { added: current.filter((p2) => !was.has(p2)), removed: told.filter((p2) => !now.has(p2)) };
-}
-function pendingNoteChanges(current, told) {
-  const adding = /* @__PURE__ */ new Set();
-  const removing = /* @__PURE__ */ new Set();
-  for (const list of told) {
-    const { added, removed } = diffNotes(list, current);
-    added.forEach((p2) => adding.add(p2));
-    removed.forEach((p2) => removing.add(p2));
-  }
-  return { adding: current.filter((p2) => adding.has(p2)), removing: [...removing] };
-}
-function joinContext(...parts) {
-  const present = parts.filter((p2) => typeof p2 === "string" && p2.trim().length > 0);
-  return present.length > 0 ? present.join("\n\n") : null;
-}
-function listed(notes, display) {
-  return cap(notes, (p2) => `- ${display(p2)}`);
-}
-function cap(paths, line) {
-  const shown = paths.slice(0, MAX_LISTED_NOTES).map(line);
-  const rest = paths.length - MAX_LISTED_NOTES;
-  if (rest > 0) shown.push(`\u2026and ${rest} more (listed in the Terminus sidebar)`);
-  return shown;
-}
-function trimSlash(path) {
-  return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
 // src/views/TerminalView.ts
@@ -19312,7 +19406,7 @@ var TerminalView = class _TerminalView extends import_obsidian12.ItemView {
     menu.addSeparator();
     addForkItem(menu, this.plugin, this);
     addDelegateItem(menu, this.plugin, this);
-    addMoveItems(menu, this.plugin, { terminals: [this] });
+    addMoveItems(menu, this.plugin, { terminals: [this] }, void 0, "obsidian");
   }
   /** Its own colour tag, else its group's (Multi-agent). */
   get effectiveColor() {
@@ -24272,10 +24366,10 @@ var AgentInboxView = class extends import_obsidian23.ItemView {
     const meta = top.createDiv({ cls: "terminus-inbox-card-meta" });
     const group = this.plugin.groupStore.get(terminal == null ? void 0 : terminal.groupId);
     if (group && group.name !== name) {
-      const groupLabel = meta.createSpan({ cls: "terminus-inbox-group" });
-      groupIcon(groupLabel, group.color);
-      groupLabel.createSpan({ text: group.name });
-      (0, import_obsidian23.setTooltip)(groupLabel, "This terminal's group");
+      const groupLabel2 = meta.createSpan({ cls: "terminus-inbox-group" });
+      groupIcon(groupLabel2, group.color);
+      groupLabel2.createSpan({ text: group.name });
+      (0, import_obsidian23.setTooltip)(groupLabel2, "This terminal's group");
     }
     if (session == null ? void 0 : session.agentName) {
       (0, import_obsidian23.setTooltip)(iconLabel(meta, "bot", session.agentName, "terminus-inbox-agent-name-meta"), `Runs as the ${session.agentName} agent`);
@@ -30459,6 +30553,12 @@ var GroupController = class {
       workspace.on("file-menu", (menu, file, source, leaf) => {
         if (!this.multiAgent || !(file instanceof import_obsidian29.TFile)) return;
         addNoteMenuItems(menu, plugin, file, source === "tab-header" ? leaf : void 0);
+      })
+    );
+    plugin.registerEvent(
+      workspace.on("files-menu", (menu, files) => {
+        if (!this.multiAgent) return;
+        addFilesMenuItems(menu, plugin, files.filter((f) => f instanceof import_obsidian29.TFile));
       })
     );
     plugin.registerEvent(vault.on("rename", (file, oldPath) => this.store.noteMoved(oldPath, file.path)));

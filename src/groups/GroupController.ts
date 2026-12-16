@@ -7,7 +7,7 @@ import { TabVisibility } from "./TabVisibility";
 import { GroupSuggestModal } from "./GroupSuggestModal";
 import { TerminalSwitcherModal } from "./TerminalSwitcherModal";
 import { forkCommand } from "./forkSession";
-import { addNoteMenuItems, moveTabCommand } from "./groupMenus";
+import { addFilesMenuItems, addNoteMenuItems, moveTabCommand } from "./groupMenus";
 import { noteFile, noteStatus, startClaudeOnNote } from "./groupNotes";
 import { leafForPlacement, type OpenPlacement } from "../util/leafPlacement";
 import { isTerminusView, notesShownInGroups, tabsShowingNote, type GroupTab } from "./groupTabNotes";
@@ -74,6 +74,13 @@ export class GroupController {
       workspace.on("file-menu", (menu, file, source, leaf) => {
         if (!this.multiAgent || !(file instanceof TFile)) return;
         addNoteMenuItems(menu, plugin, file, source === "tab-header" ? leaf : undefined);
+      })
+    );
+    // Several files selected in the file explorer.
+    plugin.registerEvent(
+      workspace.on("files-menu", (menu, files) => {
+        if (!this.multiAgent) return;
+        addFilesMenuItems(menu, plugin, files.filter((f): f is TFile => f instanceof TFile));
       })
     );
     // Linked notes follow renames; a deleted note unlinks; a status change

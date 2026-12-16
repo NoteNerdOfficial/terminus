@@ -8,6 +8,7 @@ import {
   MAX_LISTED_NOTES,
   notePathDisplay,
   pendingNoteChanges,
+  startPrompt,
 } from "../src/groups/groupNotesContext";
 import { notesShownInGroups, tabsShowingNote, type GroupTab } from "../src/groups/groupTabNotes";
 
@@ -224,5 +225,21 @@ describe("a group's tabs and its notes", () => {
   it("finds the group's tabs showing a note being taken out, and only those", () => {
     const tabs = [tab("1", "g1", "a.md"), tab("2", "g2", "a.md"), tab("3", "g1", "b.md"), tab("4", "g1", "a.md"), tab("5", "g1", "a.md", "terminus-diff-split")];
     assert.deepStrictEqual(tabsShowingNote(tabs, "g1", "a.md"), ["1", "4"]);
+  });
+});
+
+describe("the first prompt when starting Claude on notes", () => {
+  it("just names the work when the notes reach Claude as context", () => {
+    assert.strictEqual(startPrompt(["Projects/Launch plan.md"], true), "Let's work on Launch plan.");
+    assert.strictEqual(startPrompt(["a.md", "Specs/b.md", "c.pdf"], true), "Let's work on a, b and c.pdf.");
+  });
+
+  it("keeps a long selection short", () => {
+    assert.strictEqual(startPrompt(["a.md", "b.md", "c.md", "d.md", "e.md"], true), "Let's work on a, b and 3 more notes.");
+  });
+
+  it("names the files to read when the notes aren't told to Claude", () => {
+    assert.strictEqual(startPrompt(["Projects/a.md"], false), "Read Projects/a.md and let's work on it.");
+    assert.strictEqual(startPrompt(["a.md", "b.md"], false), "Read a.md and b.md and let's work on them.");
   });
 });

@@ -1,4 +1,5 @@
 import { FuzzySuggestModal, Notice, TFile } from "obsidian";
+import { startPrompt } from "./groupNotesContext";
 import type TerminusPlugin from "../main";
 
 /**
@@ -65,16 +66,38 @@ export async function openGroupNote(plugin: TerminusPlugin, groupId: string): Pr
 }
 
 /**
- * A group named after the note, linked to it, with one terminal that starts
- * `claude` and types a first prompt naming the note -- unsent, so the user
- * reads and edits it before pressing Enter.
+ * "Start Claude on this note" / "on these notes": a new Terminus group with
+ * those notes, the first Markdown one its main note (which names the group),
+ * and one terminal that starts `claude` with a first prompt typed in --
+ * unsent, so the user reads and edits it before pressing Enter.
  */
-export async function startClaudeOnNote(plugin: TerminusPlugin, file: TFile): Promise<void> {
+export async function startClaudeOnNotes(plugin: TerminusPlugin, files: readonly TFile[]): Promise<void> {
+  if (files.length === 0) return;
   const group = plugin.groupStore.create();
+  const main = files.find((f) => f.extension === "md");
   // Linking names the group after the note.
-  await linkNote(plugin, group.id, file);
-  await plugin.groups.newTerminal(group.id, true, { command: "claude", prompt: `Read ${file.path} and let's work on it.` });
+  if (main) await linkNote(plugin, group.id, main);
+  plugin.groupStore.addNotes(group.id, files.map((f) => f.path));
+  const prompt = startPrompt(
+    files.map((f) => f.path),
+    plugin.settings.multiAgent.tellClaudeGroupNotes
+  );
+  await plugin.groups.newTerminal(group.id, true, { command: "claude", prompt });
   await plugin.groups.selectGroup(group.id);
+}
+
+export function startClaudeOnNote(plugin: TerminusPlugin, file: TFile): Promise<void> {
+  return startClaudeOnNotes(plugin, [file]);
+}
+
+/** The notes `main` links to that aren't already in the group: what "Add
+ *  the notes it links to" adds. Any file type, in link order. */
+export function linkedNotesNotInGroup(plugin: TerminusPlugin, groupId: string, main: TFile): TFile[] {
+  const inGroup = new Set(plugin.groupStore.notesOf(groupId));
+  const links = Object.keys(plugin.app.metadataCache.resolvedLinks[main.path] ?? {});
+  return links
+    .map((path) => plugin.app.vault.getAbstractFileByPath(path))
+    .filter((f): f is TFile => f instanceof TFile && f.path !== main.path && !inGroup.has(f.path));
 }
 
 /** Picks a note to link to a group. */
@@ -84,7 +107,7 @@ export class NoteSuggestModal extends FuzzySuggestModal<TFile> {
     private onPick: (file: TFile) => void
   ) {
     super(plugin.app);
-    this.setPlaceholder("Note to link to this group");
+    this.setPlaceholder("Main note for this Terminus group");
   }
 
   getItems(): TFile[] {

@@ -1,10 +1,21 @@
-import { FuzzySuggestModal, Menu, Notice, SuggestModal, TFolder, WorkspaceLeaf } from "obsidian";
+import { FuzzySuggestModal, Menu, Notice, SuggestModal, TFile, TFolder, WorkspaceLeaf } from "obsidian";
 import { pathJoin, pathRelative } from "terminus-node-bridge";
 import { titleFromFolder } from "./groupNaming";
 import { TerminalView } from "../views/TerminalView";
 import { isOpenGroup, type TerminalGroup } from "../state/GroupStore";
 import { openTerminalColorPicker } from "../terminal/TerminalColorPicker";
-import { linkNote, NOTE_STATUSES, NoteStatus, noteFile, noteStatus, NoteSuggestModal, openGroupNote, setNoteStatus, startClaudeOnNote } from "./groupNotes";
+import {
+  linkedNotesNotInGroup,
+  linkNote,
+  NOTE_STATUSES,
+  NoteStatus,
+  noteFile,
+  noteStatus,
+  NoteSuggestModal,
+  openGroupNote,
+  setNoteStatus,
+  startClaudeOnNotes,
+} from "./groupNotes";
 import { GroupSuggestModal } from "./GroupSuggestModal";
 import { forkCommand } from "./forkSession";
 import { resolveSnoozePresets, wakeLabel, type SnoozePreset } from "./snoozePresets";
@@ -15,8 +26,27 @@ import type TerminusPlugin from "../main";
  * Every group menu in one place, so the same action has the same name
  * wherever it appears: "Move to <group>", "Move to new group" and "Remove
  * from group" on a terminal row's ⋯, a terminal tab's menu, a note tab's menu and
- * the "Move tab to group…" command; and one short menu for a group itself.
+ * the "Move tab to group…" command; the file explorer's "Start Claude on
+ * these notes" and "Add to Terminus group"; and one short menu for a group
+ * itself.
+ *
+ * In Obsidian's own menus (the file explorer, a tab's menu) a group is
+ * always a "Terminus group": Obsidian and other plugins have groups of
+ * their own. Terminus's sidebar can say just "group".
  */
+
+/** Which kind of menu the items go into (see above). */
+export type MenuHost = "obsidian" | "terminus";
+
+function groupLabel(host: MenuHost, group: TerminalGroup): string {
+  return host === "obsidian" ? `Terminus group “${group.name}”` : group.name;
+}
+
+/** The vault path a (non-terminal) tab shows, if any. */
+function tabPath(leaf: WorkspaceLeaf): string | null {
+  const file = (leaf.getViewState().state as { file?: unknown } | undefined)?.file;
+  return typeof file === "string" ? file : null;
+}
 
 /** What's being moved: terminals (from the sidebar or a terminal tab), or
  *  one non-terminal tab. */
@@ -32,10 +62,18 @@ function subjectGroup(plugin: TerminusPlugin, subject: MoveSubject): string | nu
   return groups.size === 1 ? [...groups][0] : undefined;
 }
 
-/** Moves the subject into a group, or (null) out of any. */
+/** Moves the subject into a group, or (null) out of any. A note tab
+ *  takes its note with it: out of the group it leaves, into the one it
+ *  joins (see groupTabNotes). */
 export function moveSubject(plugin: TerminusPlugin, subject: MoveSubject, target: string | null): void {
-  if ("tab" in subject) plugin.groups.addTabToGroup(subject.tab, target, true);
-  else plugin.groups.moveTerminals(subject.terminals, target);
+  if (!("tab" in subject)) {
+    plugin.groups.moveTerminals(subject.terminals, target);
+    return;
+  }
+  const current = subjectGroup(plugin, subject);
+  const path = tabPath(subject.tab);
+  if (current && path && current !== target) plugin.groups.removeNoteFromGroup(current, path);
+  plugin.groups.addTabToGroup(subject.tab, target, true);
 }
 
 /** Moves terminals into a new group and puts its name up for renaming. A
@@ -47,7 +85,7 @@ export function moveToNewGroup(plugin: TerminusPlugin, terminals: TerminalView[]
 /** "Move to <group>" for each group, "Move to new group" (terminals only)
  *  and "Remove from group" when it's in one. Into a Terminus menu or one
  *  of Obsidian's (a terminal tab's, the file menu). */
-export function addMoveItems(menu: MenuLike, plugin: TerminusPlugin, subject: MoveSubject, onDone?: () => void): void {
+export function addMoveItems(menu: MenuLike, plugin: TerminusPlugin, subject: MoveSubject, onDone?: () => void, host: MenuHost = "terminus"): void {
   const current = subjectGroup(plugin, subject);
   const done = (fn: () => void) => () => {
     onDone?.();
@@ -56,7 +94,7 @@ export function addMoveItems(menu: MenuLike, plugin: TerminusPlugin, subject: Mo
   for (const group of plugin.groupStore.list()) {
     menu.addItem((item) => {
       item
-        .setTitle(`Move to ${group.name}`)
+        .setTitle(`Move to ${groupLabel(host, group)}`)
         .setIcon("folder-input")
         .setChecked(current === group.id)
         .onClick(done(() => moveSubject(plugin, subject, group.id)));
@@ -67,7 +105,7 @@ export function addMoveItems(menu: MenuLike, plugin: TerminusPlugin, subject: Mo
   if ("terminals" in subject) {
     menu.addItem((item) =>
       item
-        .setTitle("Move to new group")
+        .setTitle(host === "obsidian" ? "Move to new Terminus group" : "Move to new group")
         .setIcon("folder-plus")
         .onClick(done(() => moveToNewGroup(plugin, subject.terminals)))
     );
@@ -75,7 +113,7 @@ export function addMoveItems(menu: MenuLike, plugin: TerminusPlugin, subject: Mo
   if (current) {
     menu.addItem((item) =>
       item
-        .setTitle("Remove from group")
+        .setTitle(host === "obsidian" ? "Remove from Terminus group" : "Remove from group")
         .setIcon("folder-output")
         .onClick(done(() => moveSubject(plugin, subject, null)))
     );
@@ -112,23 +150,87 @@ export function addDelegateItem(menu: MenuLike, plugin: TerminusPlugin, view: Te
   return true;
 }
 
-/** A note tab's (or file list's) Terminus items, together in one section:
- *  "Start Claude on this note", then, on a tab, the move items. */
+/**
+ * A file's Terminus items in Obsidian's file menu, together in one section.
+ * From the file explorer (or anywhere without a tab): "Start Claude on this
+ * note" and the add/remove items. From a tab's own menu: "Start Claude on
+ * this note" and the move items, since a tab moves with its note.
+ */
 export function addNoteMenuItems(menu: Menu, plugin: TerminusPlugin, file: { path: string; extension: string }, leaf?: WorkspaceLeaf): void {
   const note = noteFile(plugin, file.path);
-  const startable = note?.extension === "md";
-  const movable = !!leaf && !(leaf.view instanceof TerminalView) && plugin.groupStore.list().length > 0;
-  if (!startable && !movable) return;
+  if (!note) return;
   menu.addSeparator();
-  if (note && startable) {
+  if (note.extension === "md") {
     menu.addItem((item) =>
       item
         .setTitle("Start Claude on this note")
         .setIcon("square-terminal")
-        .onClick(() => void startClaudeOnNote(plugin, note))
+        .onClick(() => void startClaudeOnNotes(plugin, [note]))
     );
   }
-  if (movable && leaf) addMoveItems(menu, plugin, { tab: leaf });
+  if (!leaf) {
+    addGroupNoteItems(menu, plugin, [note]);
+  } else if (!(leaf.view instanceof TerminalView) && plugin.groupStore.list().length > 0) {
+    addMoveItems(menu, plugin, { tab: leaf }, undefined, "obsidian");
+  }
+}
+
+/** Several files selected in the file explorer (Obsidian's `files-menu`). */
+export function addFilesMenuItems(menu: Menu, plugin: TerminusPlugin, files: readonly TFile[]): void {
+  if (files.length === 0) return;
+  menu.addSeparator();
+  menu.addItem((item) =>
+    item
+      .setTitle(`Start Claude on these ${files.length} notes`)
+      .setIcon("square-terminal")
+      .onClick(() => void startClaudeOnNotes(plugin, files))
+  );
+  addGroupNoteItems(menu, plugin, files);
+}
+
+/**
+ * "Add to Terminus group “<selected group>”", "Add to Terminus group…" (any
+ * group) and "Remove from Terminus group “<name>”" for each group the files
+ * are in. Adding doesn't open a tab: the notes show in the group's card as
+ * "not open".
+ */
+function addGroupNoteItems(menu: Menu, plugin: TerminusPlugin, files: readonly TFile[]): void {
+  const { groupStore } = plugin;
+  const groups = groupStore.list();
+  if (groups.length === 0) return;
+  const paths = files.map((f) => f.path);
+  const missingFrom = (group: TerminalGroup) => paths.some((p) => !group.notes.includes(p));
+  const active = groupStore.get(groupStore.activeGroupId);
+  if (active && missingFrom(active)) {
+    menu.addItem((item) => {
+      item
+        .setTitle(`Add to ${groupLabel("obsidian", active)}`)
+        .setIcon("folder-input")
+        .onClick(() => groupStore.addNotes(active.id, paths));
+    });
+  }
+  if (groups.some((g) => g.id !== active?.id && missingFrom(g))) {
+    menu.addItem((item) =>
+      item
+        .setTitle("Add to Terminus group…")
+        .setIcon("folder-input")
+        .onClick(() =>
+          new GroupSuggestModal(plugin, "Add to Terminus group", { mode: "move" }, (choice) => {
+            if (choice.kind === "group" && choice.target) groupStore.addNotes(choice.target, paths);
+          }).open()
+        )
+    );
+  }
+  for (const group of groups) {
+    const inIt = paths.filter((p) => group.notes.includes(p));
+    if (inIt.length === 0) continue;
+    menu.addItem((item) => {
+      item
+        .setTitle(`Remove from ${groupLabel("obsidian", group)}`)
+        .setIcon("folder-output")
+        .onClick(() => inIt.forEach((p) => plugin.groups.removeNoteFromGroup(group.id, p)));
+    });
+  }
 }
 
 /** A group's own menu, kept short: rename, folder, colour, its note, close.
@@ -158,23 +260,32 @@ export function showGroupMenu(
       .onClick(() => openTerminalColorPicker(anchor, group.color, (color) => color && plugin.groups.setGroupColor(group.id, color)))
   );
   menu.addSeparator();
+  // The main note names the group and carries its status; it's also the
+  // first of the group's notes.
   const note = noteFile(plugin, group.note);
+  const pickMain = () => new NoteSuggestModal(plugin, (file) => void linkNote(plugin, group.id, file)).open();
   if (note) {
-    menu.addItem((item) => item.setTitle("Open note").setIcon("file-text").onClick(() => void openGroupNote(plugin, group.id)));
+    menu.addItem((item) => item.setTitle("Open main note").setIcon("file-text").onClick(() => void openGroupNote(plugin, group.id)));
     menu.addItem((item) =>
       item
         .setTitle("Note status…")
         .setIcon("list-checks")
         .onClick(() => new NoteStatusModal(plugin, noteStatus(plugin, note), (status) => void setNoteStatus(plugin, note, status)).open())
     );
-    menu.addItem((item) => item.setTitle("Unlink note").setIcon("unlink").onClick(() => plugin.groupStore.setNote(group.id, null)));
+    const linked = linkedNotesNotInGroup(plugin, group.id, note);
+    if (linked.length > 0) {
+      menu.addItem((item) =>
+        item
+          .setTitle(`Add the ${linked.length === 1 ? "note" : `${linked.length} notes`} “${note.basename}” links to`)
+          .setIcon("link")
+          .onClick(() => plugin.groupStore.addNotes(group.id, linked.map((f) => f.path)))
+      );
+    }
+    menu.addItem((item) => item.setTitle("Change main note…").setIcon("star").onClick(pickMain));
+    // It stays one of the group's notes.
+    menu.addItem((item) => item.setTitle("Clear main note").setIcon("star-off").onClick(() => plugin.groupStore.setNote(group.id, null)));
   } else {
-    menu.addItem((item) =>
-      item
-        .setTitle("Link to note…")
-        .setIcon("link")
-        .onClick(() => new NoteSuggestModal(plugin, (file) => void linkNote(plugin, group.id, file)).open())
-    );
+    menu.addItem((item) => item.setTitle("Set main note…").setIcon("star").onClick(pickMain));
   }
   menu.addSeparator();
   if (isOpenGroup(group)) {

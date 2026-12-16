@@ -1129,7 +1129,7 @@ export class TerminalView extends ItemView {
     menu.addSeparator();
     addForkItem(menu, this.plugin, this);
     addDelegateItem(menu, this.plugin, this);
-    addMoveItems(menu, this.plugin, { terminals: [this] });
+    addMoveItems(menu, this.plugin, { terminals: [this] }, undefined, "obsidian");
   }
 
   /** Its own colour tag, else its group's (Multi-agent). */

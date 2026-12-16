@@ -99,3 +99,30 @@ function cap(paths: readonly string[], line: (p: string) => string): string[] {
 function trimSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
+
+/**
+ * The first prompt "Start Claude on these notes" types (unsent) into the new
+ * group's terminal. When the session is told the group's notes anyway, it
+ * only needs to say what to work on; with that setting off, it names the
+ * files so Claude still knows where to look.
+ */
+export function startPrompt(paths: readonly string[], toldAsContext: boolean): string {
+  if (paths.length === 0) return "";
+  if (!toldAsContext) {
+    return paths.length === 1 ? `Read ${paths[0]} and let's work on it.` : `Read ${listWords(paths)} and let's work on them.`;
+  }
+  const names = paths.map(noteName);
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more notes`] : names;
+  return `Let's work on ${listWords(shown)}.`;
+}
+
+/** "a", "a and b", "a, b and c". */
+function listWords(items: readonly string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** A note's name as the file explorer shows it: no folder, no `.md`. */
+function noteName(path: string): string {
+  return (path.split("/").pop() ?? path).replace(/\.md$/, "");
+}
