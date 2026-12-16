@@ -55,6 +55,8 @@ import { isSessionId, resumeCommand } from "../groups/forkSession";
 import { isOpenGroup } from "../state/GroupStore";
 import { savedDepth } from "../agentApi/policy";
 import { sessionStartContext } from "../agentApi/skill";
+import { parseObsidianFileUri } from "../groups/draggedFiles";
+import { composeNotesContext, composeNotesDelta, joinContext, notePathDisplay } from "../groups/groupNotesContext";
 import { HOOK_SETTINGS_FILE } from "../hooks/hookSpecs";
 import { titleFromBranch, titleFromClaude, titleFromCommand, titleFromPrompt } from "../groups/groupNaming";
 import { errorMessage } from "../util/errors";
@@ -154,21 +156,6 @@ function getOsFilePath(file: File): string | undefined {
   return (file as File & { path?: string }).path;
 }
 
-/** Dragging a folder from Obsidian's file explorer puts its plain
- *  vault-relative path on `text/plain`, but dragging a *file* puts an
- *  `obsidian://open?vault=...&file=...` deep link there instead (so
- *  dropping it into another app gives a clickable link back into the
- *  vault). Unwraps that URI back to the vault-relative path it encodes,
- *  so both drag sources can be resolved the same way afterwards. */
-function parseObsidianFileUri(text: string): string | null {
-  if (!text.startsWith("obsidian://open?")) return null;
-  try {
-    return new URL(text).searchParams.get("file");
-  } catch {
-    return null;
-  }
-}
-
 function resolveXtermTheme(): ITheme {
   const style = getComputedStyle(activeDocument.body);
   const v = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
@@ -245,6 +232,12 @@ export class TerminalView extends ItemView {
   /** How far from the user this terminal is (see MAX_OPEN_DEPTH). Saved
    *  with the layout, so a restart doesn't let a helper open more. */
   private agentDepthValue = 0;
+  /** The group notes this terminal's Claude session was last told about
+   *  (see groupNotesContext): set at SessionStart, moved on with each
+   *  message. Null until a session here has been told anything, so a session
+   *  already running when Terminus loaded gets the whole list with its next
+   *  message. Not saved: a resumed session starts again with SessionStart. */
+  private toldNotes: string[] | null = null;
   /** Set by setState when this view is a restored terminal whose saved
    *  session should be resumed once its shell is ready. */
   private resumeOnStart = false;
@@ -435,7 +428,11 @@ export class TerminalView extends ItemView {
       app: this.app,
       getCwd: () => this.cwdTracker?.getCwd() ?? this.restoredCwd,
       getVaultBasePath: () => this.plugin.getVaultBasePath(),
-      onTabOpened: (leaf) => this.plugin.groups.addTabToGroup(leaf, this.groupIdValue),
+      onTabOpened: (leaf) => {
+        this.plugin.groups.addTabToGroup(leaf, this.groupIdValue);
+        const file = (leaf.getViewState().state as { file?: unknown } | undefined)?.file;
+        if (typeof file === "string") this.markNotesTold([file]);
+      },
       terminusBrowser: () => this.plugin.terminusBrowserLinks(),
     });
 
@@ -835,6 +832,61 @@ export class TerminalView extends ItemView {
     this.plugin.agentSessionStore.needsAttention(this.token, payload?.notification_type, payload?.message, sessionIdentity(payload));
   }
 
+  /** The group notes this session should know, or null when it's told
+   *  nothing: the setting is off, it's Classic (no groups), or this is a
+   *  helper terminal, which has its own task. A terminal in no group knows
+   *  no notes, so moving one out of its group tells Claude they're gone. */
+  private groupNotesForClaude(): readonly string[] | null {
+    const { plugin } = this;
+    if (plugin.experience !== "multi-agent" || !plugin.settings.multiAgent.tellClaudeGroupNotes || this.agentDepth > 0) return null;
+    return plugin.groupStore.notesOf(this.groupIdValue);
+  }
+
+  /** What this terminal's Claude session was last told about its group's
+   *  notes, or null when it hasn't been told anything. */
+  get notesToldToClaude(): readonly string[] | null {
+    return this.toldNotes;
+  }
+
+  /** Records what the session now knows and has the sidebar redraw its
+   *  "adding"/"removing" marks, which the session store's own change
+   *  (fired earlier in the same hook) didn't see. */
+  private setToldNotes(notes: readonly string[] | null): void {
+    this.toldNotes = notes ? [...notes] : null;
+    this.plugin.refreshTerminusViews();
+  }
+
+  /** SessionStart: the whole list, which the session now knows. */
+  private groupNotesAtStart(cwd: string): string | null {
+    const current = this.groupNotesForClaude();
+    this.setToldNotes(current);
+    return current ? composeNotesContext(current, notePathDisplay(this.plugin.getVaultBasePath(), cwd)) : null;
+  }
+
+  /** UserPromptSubmit: what changed since the session was last told, or the
+   *  whole list if it never was (it was running before Terminus loaded, or
+   *  the setting was off). */
+  private groupNotesUpdate(cwd: string): string | null {
+    const current = this.groupNotesForClaude();
+    const told = this.toldNotes;
+    this.setToldNotes(current);
+    if (!current) return null;
+    const display = notePathDisplay(this.plugin.getVaultBasePath(), cwd);
+    return told === null ? composeNotesContext(current, display) : composeNotesDelta(told, current, display);
+  }
+
+  /** Notes this terminal's session opened itself (a link Claude printed, the
+   *  diff of its own change) joined the group because of it: the session
+   *  already knows them, so they aren't announced back to it. Other sessions
+   *  in the group still hear about them. */
+  markNotesTold(paths: readonly string[]): void {
+    const current = this.groupNotesForClaude();
+    const told = this.toldNotes;
+    if (!current || told === null) return;
+    const known = paths.filter((path) => current.includes(path) && !told.includes(path));
+    if (known.length > 0) this.setToldNotes([...told, ...known]);
+  }
+
   /** SessionStart / SessionEnd / UserPromptSubmit, and the subagent events.
    *  SessionStart and UserPromptSubmit are installed in both experiences
    *  (indirect-write detection needs its reset and its turn-start signal);
@@ -858,7 +910,10 @@ export class TerminalView extends ItemView {
         void this.readGitBranch();
         // A resumed session's transcript already has usage in it.
         void this.plugin.refreshUsage(this.token);
-        return sessionStartContext(this.plugin.agentControlActive, this.plugin.settings.agentControl.proactiveDelegation, this.agentDepth, this.plugin.settings.agentControl.maxOpenedTerminals);
+        return joinContext(
+          sessionStartContext(this.plugin.agentControlActive, this.plugin.settings.agentControl.proactiveDelegation, this.agentDepth, this.plugin.settings.agentControl.maxOpenedTerminals),
+          this.groupNotesAtStart(payload.cwd)
+        );
       case "UserPromptSubmit":
         store.promptSubmitted(this.token, identity, payload.prompt, payload.prompt_id);
         // A page in the Terminus browser this session is working on shows
@@ -869,7 +924,7 @@ export class TerminalView extends ItemView {
         // stronger (a linked note, the user) already has.
         if (this.groupIdValue) this.plugin.groupStore.autoName(this.groupIdValue, titleFromPrompt(payload.prompt), "prompt");
         void this.plugin.refreshUsage(this.token);
-        break;
+        return this.groupNotesUpdate(payload.cwd);
       case "SessionEnd":
         store.sessionEnded(this.token);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);

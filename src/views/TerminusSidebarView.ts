@@ -12,8 +12,9 @@ import type { GroupTarget } from "../groups/GroupController";
 import { refreshTabPendingDot } from "../terminal/tabHeaderColor";
 import { getGitBranch } from "../git/gitBranch";
 import { COMMUNITY_PLUGIN_URL } from "../pluginVersion";
-import { isNoteStatus, linkNote, noteFile, noteStatus, openGroupNote, setNoteStatus } from "../groups/groupNotes";
+import { isNoteStatus, linkNote, noteFile, noteStatus, setNoteStatus } from "../groups/groupNotes";
 import { addDelegateItem, addForkItem, addMoveItems, showGroupMenu } from "../groups/groupMenus";
+import { draggedVaultFiles, isVaultFileDrag } from "../groups/draggedFiles";
 import type TerminusPlugin from "../main";
 
 export const TERMINUS_SIDEBAR_VIEW_TYPE = "terminus-sidebar";
@@ -48,6 +49,9 @@ export class TerminusSidebarView extends ItemView {
   private focusedToken: string | null = null;
   /** Whether the Snoozed and Done shelves are unfolded; folded by default. */
   private doneOpen = false;
+  /** "Open outside groups" is folded until opened: most tabs are in no
+   *  group, and the list is only there to pull one in. */
+  private outsideOpen = false;
   private snoozedOpen = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: TerminusPlugin) {
@@ -160,6 +164,7 @@ export class TerminusSidebarView extends ItemView {
       const settled = groups.filter((group) => group.settledAt !== null);
       for (const group of groups.filter(isOpenGroup)) this.renderGroup(list, group, terminals.filter((t) => t.groupId === group.id));
       this.renderUngrouped(list, terminals.filter((t) => !t.groupId || !this.plugin.groupStore.get(t.groupId)));
+      this.renderOutsideTabs(list);
       if (snoozed.length > 0) {
         this.renderShelf(list, terminals, {
           label: "Snoozed",
@@ -269,6 +274,7 @@ export class TerminusSidebarView extends ItemView {
     const row = section.createDiv({ cls: "terminus-sidebar-group-row" });
     row.toggleClass("is-active", active);
     this.makeDropTarget(row, group.id);
+    this.makeNoteDropTarget(section, group.id);
     this.makeReorderable(section, row, group.id);
     makeActivatable(row, () => void this.plugin.groups.selectGroup(group.id), (evt) => this.showGroupMenu(evt, group, row));
     row.setAttr("aria-current", active ? "true" : "false");
@@ -312,11 +318,12 @@ export class TerminusSidebarView extends ItemView {
     // Folded: just the row (and a pending close question).
     if (group.collapsed) return;
 
-    // Where the group works: its git branch, its own folder (the vault root
-    // is every group's default, so it's left out) and its linked note.
+    // Where the group works: its git branch and its own folder (the vault
+    // root is every group's default, so it's left out). Its main note heads
+    // its notes, in the body.
     const note = noteFile(this.plugin, group.note);
     const branch = this.groupBranch(group, members);
-    const meta = branch || group.folder || note ? section.createDiv({ cls: "terminus-sidebar-group-meta" }) : null;
+    const meta = branch || group.folder ? section.createDiv({ cls: "terminus-sidebar-group-meta" }) : null;
     if (meta && branch) {
       setTooltip(iconLabel(meta, "git-branch", branch, "terminus-sidebar-branch"), "Git branch");
     }
@@ -324,28 +331,90 @@ export class TerminusSidebarView extends ItemView {
       const folder = iconLabel(meta, "folder", this.folderLabel(group.folder), "terminus-sidebar-folder");
       setTooltip(folder, "New terminals in this group start here");
     }
-    if (meta && note) {
-      const link = meta.createEl("a", { cls: "terminus-sidebar-note", href: "#" });
-      setIcon(link.createSpan({ cls: "terminus-meta-icon" }), "file-text");
-      link.createSpan({ text: note.basename });
-      setTooltip(link, `Open ${note.path}`);
-      link.addEventListener("click", (evt) => {
-        evt.preventDefault();
-        void openGroupNote(this.plugin, group.id);
-      });
-      const status = noteStatus(this.plugin, note);
-      if (status) meta.createSpan({ cls: `terminus-sidebar-note-status is-${isNoteStatus(status) ? status : "other"}`, text: status });
-      this.renderNoteSuggestion(section, group.id, note);
-    }
+    if (note) this.renderNoteSuggestion(section, group.id, note);
 
-    // The card's body, below a rule: its terminals, then the notes open in
-    // it (opened from its terminals or card, or moved there), so whatever
-    // the group is working on is listed with it, not only the linked note.
-    const tabs = this.plugin.groups.tabsIn(group.id, note?.path ?? null);
-    if (members.length === 0 && tabs.length === 0) return;
+    // The card's body, below a rule: its terminals and the tools open in it
+    // (tabs that aren't vault files), then its notes -- what every Claude
+    // session in it is told the work is about.
+    const tools = this.plugin.groups.tabsIn(group.id).filter((leaf) => !this.tabFile(leaf));
     const body = section.createDiv({ cls: "terminus-sidebar-group-terminals" });
     for (const view of members) this.renderTerminal(body, view);
-    for (const leaf of tabs) this.renderTab(body, leaf, group);
+    for (const leaf of tools) this.renderTab(body, leaf, group);
+    this.renderNotes(body, group);
+  }
+
+  /**
+   * A group's notes: the main note first, then the rest, each marked "not
+   * open" when its tab is closed (it's still in the group), and "adding" or
+   * "removing" while a running session hasn't been told yet. Removed notes a
+   * session still knows stay, struck through, until it's told.
+   */
+  private renderNotes(body: HTMLElement, group: TerminalGroup): void {
+    const pending = this.plugin.groups.pendingNotes(group.id);
+    const section = body.createDiv({ cls: "terminus-sidebar-notes" });
+    const heading = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
+    heading.createSpan({ text: "Notes" });
+    if (group.notes.length > 0 && this.plugin.settings.multiAgent.tellClaudeGroupNotes) {
+      heading.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "· Claude knows these" });
+    }
+    if (group.notes.length === 0 && pending.removing.length === 0) {
+      section.createDiv({ cls: "terminus-sidebar-notes-empty", text: "No notes yet. Drag notes here, or right-click them in the file explorer." });
+    }
+    for (const path of group.notes) this.renderNote(section, group, path, pending.adding.includes(path) ? "adding" : null);
+    for (const path of pending.removing) this.renderNote(section, group, path, "removing");
+    const changes = pending.adding.length + pending.removing.length;
+    if (changes > 0) {
+      const line = section.createDiv({ cls: "terminus-sidebar-notes-pending" });
+      setIcon(line.createSpan({ cls: "terminus-meta-icon" }), "clock");
+      line.createSpan({ text: `${changes} ${changes === 1 ? "change goes" : "changes go"} to Claude with your next message` });
+    }
+  }
+
+  private renderNote(section: HTMLElement, group: TerminalGroup, path: string, state: "adding" | "removing" | null): void {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    const tab = state === "removing" ? null : this.plugin.groups.noteTab(group.id, path);
+    const isMain = group.note === path;
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-note-row" });
+    const leafId = tab ? (tab as WorkspaceLeaf & { id?: string }).id : undefined;
+    if (leafId) row.dataset.leaf = leafId;
+    row.toggleClass("is-main", isMain);
+    row.toggleClass("is-closed", !tab && state !== "removing");
+    if (state) row.addClass(`is-${state}`);
+
+    setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), isMain ? "star" : "file-text");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: file instanceof TFile ? file.basename : pathBasename(path) });
+    if (isMain && file instanceof TFile) {
+      const status = noteStatus(this.plugin, file);
+      if (status) row.createSpan({ cls: `terminus-sidebar-note-status is-${isNoteStatus(status) ? status : "other"}`, text: status });
+    }
+    if (state === "adding") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "adding" }), "Claude hears about it with your next message");
+    else if (state === "removing") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "removing" }), "Claude is told it's gone with your next message");
+    else if (!tab) hint(row.createSpan({ cls: "terminus-sidebar-note-tag", text: "not open" }), "Its tab is closed. It's still in the group, so Claude still knows it.");
+    setTooltip(row, isMain ? `Main note: names the group\n${path}` : path);
+
+    if (state === "removing") return;
+    const remove = () => this.plugin.groups.removeNoteFromGroup(group.id, path);
+    const open = () => void (tab ? this.plugin.groups.showTab(tab) : this.plugin.groups.openNoteInGroup(group.id, path));
+    const menu = (evt: MouseEvent) => {
+      evt.preventDefault();
+      const m = new TerminusMenu();
+      if (file instanceof TFile && file.extension === "md" && !isMain) {
+        m.addItem((item) =>
+          item
+            .setTitle("Make this the main note")
+            .setIcon("star")
+            .onClick(() => void linkNote(this.plugin, group.id, file))
+        );
+      }
+      m.addItem((item) => item.setTitle("Remove from Terminus group").setIcon("x").onClick(remove));
+      if (tab) m.addItem((item) => item.setTitle("Close tab (the note stays in the group)").setIcon("panel-top-close").onClick(() => tab.detach()));
+      m.showAtMouseEvent(evt);
+    };
+    makeActivatable(row, open, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "x", "Remove from Terminus group", remove);
+    row.addEventListener("click", open);
+    row.addEventListener("contextmenu", menu);
   }
 
   /**
@@ -646,6 +715,70 @@ export class TerminusSidebarView extends ItemView {
       this.selected.clear();
       this.plugin.groups.moveTerminals(views, target);
     });
+  }
+
+  /** The whole card takes notes dragged from the file explorer or a tab
+   *  header: they join the group's notes (a tab isn't opened for them).
+   *  Terminals dragged onto the row are the row's own drop target. */
+  private makeNoteDropTarget(card: HTMLElement, groupId: string): void {
+    card.addEventListener("dragover", (evt) => {
+      if (evt.dataTransfer?.types.includes(DRAG_TYPE) || !isVaultFileDrag(this.app)) return;
+      evt.preventDefault();
+      card.addClass("is-note-drop-target");
+    });
+    // Leaving a child for another fires dragleave too: only clear once the
+    // pointer is really outside the card.
+    card.addEventListener("dragleave", (evt) => {
+      const r = card.getBoundingClientRect();
+      if (evt.clientX <= r.left || evt.clientX >= r.right || evt.clientY <= r.top || evt.clientY >= r.bottom) card.removeClass("is-note-drop-target");
+    });
+    card.addEventListener("drop", (evt) => {
+      card.removeClass("is-note-drop-target");
+      if (evt.dataTransfer?.types.includes(DRAG_TYPE)) return;
+      const files = draggedVaultFiles(this.app, evt);
+      if (files.length === 0) return;
+      evt.preventDefault();
+      this.plugin.groupStore.addNotes(groupId, files.map((f) => f.path));
+    });
+  }
+
+  /**
+   * Tabs showing a vault file that are in no group, folded under a heading
+   * like the Snoozed and Done shelves: they show in every group and Claude
+   * isn't told about them. Each can join the selected group.
+   */
+  private renderOutsideTabs(list: HTMLElement): void {
+    const tabs = this.plugin.groups.outsideTabs();
+    if (tabs.length === 0) return;
+    const active = this.plugin.groupStore.get(this.plugin.groupStore.activeGroupId);
+    const section = list.createDiv({ cls: "terminus-sidebar-done terminus-sidebar-outside" });
+    const heading = section.createDiv({ cls: "terminus-sidebar-done-heading" });
+    setIcon(heading.createSpan({ cls: "terminus-sidebar-chevron" }), this.outsideOpen ? "chevron-down" : "chevron-right");
+    heading.createSpan({ text: "Open outside groups" });
+    heading.createSpan({ cls: "terminus-sidebar-done-count", text: String(tabs.length) });
+    setTooltip(heading, "Tabs in no Terminus group show in every group. Claude isn't told about them.");
+    const toggle = () => {
+      this.outsideOpen = !this.outsideOpen;
+      this.render();
+    };
+    heading.addEventListener("click", toggle);
+    makeActivatable(heading, toggle, () => undefined);
+    heading.setAttr("aria-expanded", String(this.outsideOpen));
+    if (!this.outsideOpen) return;
+    for (const { leaf, file } of tabs) {
+      const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-outside-row" });
+      const leafId = (leaf as WorkspaceLeaf & { id?: string }).id;
+      if (leafId) row.dataset.leaf = leafId;
+      setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "file-text");
+      row.createSpan({ cls: "terminus-sidebar-terminal-name", text: file.basename });
+      setTooltip(row, file.path);
+      const open = () => void this.plugin.groups.showTab(leaf);
+      makeActivatable(row, open, () => undefined);
+      row.addEventListener("click", open);
+      if (!active) continue;
+      const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+      iconButton(actions, "plus", `Add to Terminus group “${active.name}”`, () => this.plugin.groups.addTabToGroup(leaf, active.id, true));
+    }
   }
 
   /** A note (or other tab) open in a group: click to bring it forward;

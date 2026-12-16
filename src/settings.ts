@@ -74,6 +74,10 @@ export interface MultiAgentSettings {
   /** A terminal restored after a restart picks its Claude session back up
    *  (`claude --resume`). See TerminalView's claudeSession. */
   resumeSessions: boolean;
+  /** Tells each Claude session in a Terminus group about the group's notes
+   *  (see groups/groupNotesContext.ts): the list when a session starts, what
+   *  changed with each message. The group keeps its notes either way. */
+  tellClaudeGroupNotes: boolean;
   /** What Cmd/Ctrl+Enter does in an inbox card's "Tell this session…" box:
    *  steer sends the text into the running turn now, queue holds it until
    *  the turn ends. Cmd/Ctrl+Shift+Enter does the other. */
@@ -201,6 +205,7 @@ export const DEFAULT_MULTI_AGENT_SETTINGS: MultiAgentSettings = {
   autoRevealDelayMs: 800,
   trackSubagents: true,
   resumeSessions: true,
+  tellClaudeGroupNotes: true,
   sendBehavior: "steer",
   showEstimatedCost: true,
   showGitBranch: true,
@@ -451,6 +456,18 @@ export class TerminusSettingTab extends PluginSettingTab {
       .addToggle((toggle) =>
         toggle.setValue(multiAgent.resumeSessions).onChange(async (value) => {
           multiAgent.resumeSessions = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Tell Claude about a group's notes")
+      .setDesc(
+        "Each Claude session in a Terminus group is told which notes are in the group: the list when the session starts, and what changed with your next message. Paths only; Claude reads a note when it needs it."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(multiAgent.tellClaudeGroupNotes).onChange(async (value) => {
+          multiAgent.tellClaudeGroupNotes = value;
           await this.plugin.saveSettings();
         })
       );

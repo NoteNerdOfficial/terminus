@@ -11,6 +11,8 @@ import { addNoteMenuItems, moveTabCommand } from "./groupMenus";
 import { noteFile, noteStatus, startClaudeOnNote } from "./groupNotes";
 import { leafForPlacement, type OpenPlacement } from "../util/leafPlacement";
 import { isTerminusView, notesShownInGroups, tabsShowingNote, type GroupTab } from "./groupTabNotes";
+import { pendingNoteChanges } from "./groupNotesContext";
+import { ExplorerNoteDots } from "./ExplorerNoteDots";
 import type TerminusPlugin from "../main";
 
 /** Ungrouped, or a group id. */
@@ -102,6 +104,7 @@ export class GroupController {
     this.refreshStatus();
 
     this.registerCommands();
+    new ExplorerNoteDots(plugin).register();
   }
 
   private registerCommands(): void {
@@ -275,12 +278,41 @@ export class GroupController {
 
   /** Opens one of a group's notes (one whose tab was closed, say) in a new
    *  tab in that group. */
-  async openGroupNote(groupId: string, path: string): Promise<void> {
+  async openNoteInGroup(groupId: string, path: string): Promise<void> {
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || !this.store.get(groupId)) return;
     const leaf = this.plugin.app.workspace.getLeaf("tab");
     await leaf.openFile(file);
     this.addTabToGroup(leaf, groupId);
+  }
+
+  /** The group's tab showing a note, if one is open. */
+  noteTab(groupId: string, path: string): WorkspaceLeaf | null {
+    const leafId = tabsShowingNote(this.groupTabs(), groupId, path)[0];
+    return leafId ? this.plugin.app.workspace.getLeafById(leafId) : null;
+  }
+
+  /** Tabs showing a vault file that are in no group: shown in every group,
+   *  and Claude isn't told about them. */
+  outsideTabs(): { leaf: WorkspaceLeaf; file: TFile }[] {
+    const { workspace, vault } = this.plugin.app;
+    const out: { leaf: WorkspaceLeaf; file: TFile }[] = [];
+    for (const tab of this.groupTabs()) {
+      if (tab.groupId || !tab.file) continue;
+      const file = vault.getAbstractFileByPath(tab.file);
+      const leaf = workspace.getLeafById(tab.leafId);
+      if (file instanceof TFile && leaf && !out.some((o) => o.file === file)) out.push({ leaf, file });
+    }
+    return out;
+  }
+
+  /** The group's note changes some running Claude session in it hasn't
+   *  been told yet: what the sidebar marks "adding" and "removing". */
+  pendingNotes(groupId: string): { adding: string[]; removing: string[] } {
+    const told = this.terminalsIn(groupId)
+      .map((view) => view.notesToldToClaude)
+      .filter((list): list is readonly string[] => list !== null);
+    return pendingNoteChanges(this.store.notesOf(groupId), told);
   }
 
   /** Selects the group a tab belongs to, if it's another one. */

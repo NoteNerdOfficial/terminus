@@ -45,7 +45,8 @@ export interface RegisteredPanel {
    *  tool call, SubagentStart and SubagentStop when subagents are tracked --
    *  all from the session-event bridge, installed only in the Multi-agent
    *  experience. May return text for the hook to print, which Claude Code
-   *  adds to the session's context: only ever for SessionStart. */
+   *  adds to the session's context: only ever for SessionStart and
+   *  UserPromptSubmit (see addsContext). */
   onSessionEvent(payload: SessionEventHookPayload): string | null | void;
 }
 
@@ -70,6 +71,12 @@ export type StaticHandler = (req: SimpleHttpRequest, res: SimpleHttpResponse) =>
 const SESSION_EVENTS = new Set(["SessionStart", "SessionEnd", "UserPromptSubmit", "StopFailure"]);
 const SUBAGENT_EVENTS = new Set(["SubagentStart", "SubagentStop"]);
 const AGENT_TOOLS = new Set(["Agent", "Task"]);
+
+/** The session events whose hook output Claude Code adds to the session's
+ *  context: the only ones whose returned text is passed on. */
+export function addsContext(event: string): boolean {
+  return event === "SessionStart" || event === "UserPromptSubmit";
+}
 
 function isSessionEvent(value: unknown): value is SessionEventHookPayload {
   if (typeof value !== "object" || value === null) return false;
@@ -206,8 +213,9 @@ export class ReviewServer {
       } else if (isSessionEvent(parsed)) {
         const returned = panel.onSessionEvent(parsed);
         // The bridge prints this body, and Claude Code adds SessionStart's
-        // output to the session's context. Nothing else may put text there.
-        if (parsed.hook_event_name === "SessionStart" && typeof returned === "string") context = returned;
+        // and UserPromptSubmit's output to the session's context. Nothing
+        // else may put text there.
+        if (addsContext(parsed.hook_event_name) && typeof returned === "string") context = returned;
       }
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end(context ?? "");

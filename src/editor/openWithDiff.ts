@@ -46,7 +46,10 @@ export async function openChangedFile(plugin: TerminusPlugin, change: PendingCha
   await leaf.openFile(file, firstHunkLine === null ? undefined : { eState: { line: firstHunkLine } });
   // Joins the group of the session that made the change (Multi-agent).
   const owner = change.contributors[0]?.token;
-  plugin.groups.addTabToGroup(leaf, owner ? (plugin.findTerminalView(owner)?.groupId ?? null) : null);
+  const ownerView = owner ? plugin.findTerminalView(owner) : null;
+  plugin.groups.addTabToGroup(leaf, ownerView?.groupId ?? null);
+  // The session that made the change already knows the note.
+  ownerView?.markNotesTold([file.path]);
 
   // Everything past this point is the inline-diff overlay, which is a bonus
   // on top of the open rather than the reason for it -- so each of these

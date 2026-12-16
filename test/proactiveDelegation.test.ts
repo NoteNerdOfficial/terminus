@@ -61,7 +61,9 @@ describe("session-event bridge output", () => {
       onShellCommand: async () => {},
       onTurnEnd: () => {},
       onNeedsAttention: () => {},
-      // Answers every event, to show only SessionStart's answer gets out.
+      // Answers every event, to show only SessionStart's and
+      // UserPromptSubmit's answers get out (the two Claude Code adds to the
+      // session's context: a Terminus group's notes ride on them).
       onSessionEvent: () => "NOTE FOR CONTEXT",
     });
   });
@@ -82,12 +84,14 @@ describe("session-event bridge output", () => {
     });
   }
 
-  it("prints what the plugin answers at SessionStart", async () => {
-    assert.deepEqual(await bridge("SessionStart"), { status: 0, stdout: "NOTE FOR CONTEXT\n" });
+  it("prints what the plugin answers at SessionStart and UserPromptSubmit", async () => {
+    for (const event of ["SessionStart", "UserPromptSubmit"]) {
+      assert.deepEqual(await bridge(event), { status: 0, stdout: "NOTE FOR CONTEXT\n" }, event);
+    }
   });
 
   it("prints nothing for any other event", async () => {
-    for (const event of ["UserPromptSubmit", "SessionEnd", "StopFailure"]) {
+    for (const event of ["SessionEnd", "StopFailure"]) {
       assert.deepEqual(await bridge(event), { status: 0, stdout: "" }, event);
     }
   });

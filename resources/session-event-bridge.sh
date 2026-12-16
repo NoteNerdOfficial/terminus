@@ -18,11 +18,12 @@
 # and TERMINUS_HOOK_TOKEN from it, and does nothing at all outside one.
 #
 # Always exits 0. Prints only what the plugin answers, which is empty for
-# every event but SessionStart: SessionStart's and UserPromptSubmit's stdout
-# is added to Claude's context, and a status update has no business putting
+# every event but SessionStart and UserPromptSubmit, whose stdout Claude
+# Code adds to Claude's context; a status update has no business putting
 # anything there. At SessionStart the plugin may answer a short note for
-# that context (while agents may delegate on their own). An unreachable
-# review server just means this one event goes unrecorded.
+# that context (while agents may delegate on their own) and the Terminus
+# group's notes; at UserPromptSubmit, what changed in those notes since. An
+# unreachable review server just means this one event goes unrecorded.
 set -u
 
 INPUT="$(cat)"

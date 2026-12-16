@@ -5911,3 +5911,101 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
     opacity: 0;
   }
 }
+
+/* ---- A Terminus group's notes ---- */
+
+/* The card's notes list, under its terminals. */
+.terminus-sidebar-notes {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.terminus-sidebar-notes-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: var(--font-ui-smaller);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.terminus-sidebar-notes-gloss {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-faint);
+}
+
+.terminus-sidebar-notes-empty {
+  padding: 2px 8px 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+}
+
+.terminus-sidebar-note-row.is-main .terminus-sidebar-tab-icon {
+  color: var(--color-yellow);
+}
+
+/* A note whose tab is closed: still in the group, so still listed. */
+.terminus-sidebar-note-row.is-closed .terminus-sidebar-terminal-name {
+  color: var(--text-muted);
+}
+
+.terminus-sidebar-note-row.is-removing .terminus-sidebar-terminal-name {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.terminus-sidebar-note-tag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text-faint);
+}
+
+.terminus-sidebar-note-tag.is-adding {
+  border-color: rgba(var(--color-green-rgb), 0.6);
+  color: var(--color-green);
+}
+
+.terminus-sidebar-note-tag.is-removing {
+  border-color: rgba(var(--color-red-rgb), 0.6);
+  color: var(--color-red);
+}
+
+.terminus-sidebar-notes-pending {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 2px;
+  font-size: var(--font-ui-smaller);
+  color: var(--color-orange);
+}
+
+/* Notes dragged over a card: the whole card is the target. */
+.terminus-sidebar-group-card.is-note-drop-target {
+  box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+/* The file explorer: a dot in the group's colour after each of a group's
+   notes; further groups' dots sit to its left (ExplorerNoteDots). */
+.nav-file-title.terminus-group-note::after {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: auto;
+  margin-inline-end: 2px;
+  padding-inline-start: 0;
+  border-radius: 50%;
+  background-color: var(--terminus-note-dot);
+  box-shadow: var(--terminus-note-dots-more, none);
+}
