@@ -18091,17 +18091,19 @@ function addDelegateItem(menu, plugin, view) {
 function addNoteMenuItems(menu, plugin, file, leaf) {
   const note = noteFile(plugin, file.path);
   if (!note) return;
+  const hasGroups = plugin.groupStore.list().length > 0;
+  const startable = note.extension === "md";
+  const movable = !!leaf && !(leaf.view instanceof TerminalView) && hasGroups;
+  const groupItems = !leaf && hasGroups;
+  if (!startable && !movable && !groupItems) return;
   menu.addSeparator();
-  if (note.extension === "md") {
+  if (startable) {
     menu.addItem(
       (item) => item.setTitle("Start Claude on this note").setIcon("square-terminal").onClick(() => void startClaudeOnNotes(plugin, [note]))
     );
   }
-  if (!leaf) {
-    addGroupNoteItems(menu, plugin, [note]);
-  } else if (!(leaf.view instanceof TerminalView) && plugin.groupStore.list().length > 0) {
-    addMoveItems(menu, plugin, { tab: leaf }, void 0, "obsidian");
-  }
+  if (groupItems) addGroupNoteItems(menu, plugin, [note]);
+  else if (movable && leaf) addMoveItems(menu, plugin, { tab: leaf }, void 0, "obsidian");
 }
 function addFilesMenuItems(menu, plugin, files) {
   if (files.length === 0) return;
@@ -19318,8 +19320,10 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
    *  "adding"/"removing" marks, which the session store's own change
    *  (fired earlier in the same hook) didn't see. */
   setToldNotes(notes) {
+    const before = this.toldNotes;
     this.toldNotes = notes ? [...notes] : null;
-    this.plugin.refreshTerminusViews();
+    const same = before === null || notes === null ? before === notes : before.length === notes.length && before.every((path, i8) => path === notes[i8]);
+    if (!same) this.plugin.refreshTerminusViews();
   }
   /** SessionStart: the whole list, which the session now knows. */
   groupNotesAtStart(cwd) {

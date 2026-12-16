@@ -871,8 +871,11 @@ export class TerminalView extends ItemView {
    *  "adding"/"removing" marks, which the session store's own change
    *  (fired earlier in the same hook) didn't see. */
   private setToldNotes(notes: readonly string[] | null): void {
+    const before = this.toldNotes;
     this.toldNotes = notes ? [...notes] : null;
-    this.plugin.refreshTerminusViews();
+    // Most prompts change nothing (and in Classic it's always null): no redraw then.
+    const same = before === null || notes === null ? before === notes : before.length === notes.length && before.every((path, i) => path === notes[i]);
+    if (!same) this.plugin.refreshTerminusViews();
   }
 
   /** SessionStart: the whole list, which the session now knows. */

@@ -159,8 +159,15 @@ export function addDelegateItem(menu: MenuLike, plugin: TerminusPlugin, view: Te
 export function addNoteMenuItems(menu: Menu, plugin: TerminusPlugin, file: { path: string; extension: string }, leaf?: WorkspaceLeaf): void {
   const note = noteFile(plugin, file.path);
   if (!note) return;
+  const hasGroups = plugin.groupStore.list().length > 0;
+  const startable = note.extension === "md";
+  const movable = !!leaf && !(leaf.view instanceof TerminalView) && hasGroups;
+  // From the explorer, with a group, there's always an add or a remove item.
+  const groupItems = !leaf && hasGroups;
+  // Nothing to add (a PDF with no groups, say): no lone separator either.
+  if (!startable && !movable && !groupItems) return;
   menu.addSeparator();
-  if (note.extension === "md") {
+  if (startable) {
     menu.addItem((item) =>
       item
         .setTitle("Start Claude on this note")
@@ -168,11 +175,8 @@ export function addNoteMenuItems(menu: Menu, plugin: TerminusPlugin, file: { pat
         .onClick(() => void startClaudeOnNotes(plugin, [note]))
     );
   }
-  if (!leaf) {
-    addGroupNoteItems(menu, plugin, [note]);
-  } else if (!(leaf.view instanceof TerminalView) && plugin.groupStore.list().length > 0) {
-    addMoveItems(menu, plugin, { tab: leaf }, undefined, "obsidian");
-  }
+  if (groupItems) addGroupNoteItems(menu, plugin, [note]);
+  else if (movable && leaf) addMoveItems(menu, plugin, { tab: leaf }, undefined, "obsidian");
 }
 
 /** Several files selected in the file explorer (Obsidian's `files-menu`). */
