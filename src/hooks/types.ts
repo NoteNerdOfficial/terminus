@@ -144,6 +144,17 @@ export interface AgentToolHookPayload extends SessionHookPayloadBase {
   };
 }
 
+/** The Read tool, after it ran (PostToolUse, matcher "Read", on the
+ *  session-event bridge; Multi-agent only). Says which file Claude read, for
+ *  a group's "Claude also opened". Fields from Claude Code's hook docs; a
+ *  subagent's read carries its agent_id, as its edits do. */
+export interface ReadToolHookPayload extends SessionHookPayloadBase {
+  hook_event_name: "PostToolUse";
+  tool_name: "Read";
+  tool_input: { file_path: string };
+  agent_id?: string;
+}
+
 export interface SubagentStartHookPayload extends SessionHookPayloadBase {
   hook_event_name: "SubagentStart";
   agent_id: string;
@@ -179,6 +190,7 @@ export type SessionEventHookPayload =
   | SessionEndHookPayload
   | UserPromptSubmitHookPayload
   | AgentToolHookPayload
+  | ReadToolHookPayload
   | SubagentStartHookPayload
   | SubagentStopHookPayload
   | StopFailureHookPayload;

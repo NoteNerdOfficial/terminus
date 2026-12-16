@@ -15,6 +15,7 @@ import { COMMUNITY_PLUGIN_URL } from "../pluginVersion";
 import { isNoteStatus, linkNote, noteFile, noteStatus, setNoteStatus } from "../groups/groupNotes";
 import { addDelegateItem, addForkItem, addMoveItems, showGroupMenu } from "../groups/groupMenus";
 import { draggedVaultFiles, isVaultFileDrag } from "../groups/draggedFiles";
+import { OPENED_SHOWN, type OpenedFile } from "../groups/claudeOpened";
 import type TerminusPlugin from "../main";
 
 export const TERMINUS_SIDEBAR_VIEW_TYPE = "terminus-sidebar";
@@ -52,6 +53,9 @@ export class TerminusSidebarView extends ItemView {
   /** "Open outside groups" is folded until opened: most tabs are in no
    *  group, and the list is only there to pull one in. */
   private outsideOpen = false;
+  /** Groups whose "Claude also opened" shows every file, not just the
+   *  most recent few. */
+  private readonly openedExpanded = new Set<string>();
   private snoozedOpen = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: TerminusPlugin) {
@@ -341,6 +345,73 @@ export class TerminusSidebarView extends ItemView {
     for (const view of members) this.renderTerminal(body, view);
     for (const leaf of tools) this.renderTab(body, leaf, group);
     this.renderNotes(body, group);
+    this.renderOpened(body, group);
+  }
+
+  /**
+   * Vault files the group's Claude sessions read or edited that aren't its
+   * notes: muted, under the notes, the most recent few unless expanded.
+   * Never added on their own; "+" makes one a note, × hides it until the
+   * session starts over. Opening one doesn't put it in the group.
+   */
+  private renderOpened(body: HTMLElement, group: TerminalGroup): void {
+    const opened = this.plugin.groups.claudeOpened(group.id);
+    if (opened.length === 0) return;
+    const section = body.createDiv({ cls: "terminus-sidebar-notes terminus-sidebar-opened" });
+    const heading = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
+    heading.createSpan({ text: "Claude also opened" });
+    setTooltip(heading, "Files Claude read or edited that aren't in this Terminus group. Add one to tell every session in the group about it.");
+    const expanded = this.openedExpanded.has(group.id);
+    const shown = expanded ? opened : opened.slice(0, OPENED_SHOWN);
+    for (const file of shown) this.renderOpenedRow(section, group, file);
+    if (opened.length > OPENED_SHOWN) {
+      const more = section.createDiv({ cls: "terminus-sidebar-opened-more", text: expanded ? "Show fewer" : `Show all ${opened.length}` });
+      const toggle = () => {
+        if (expanded) this.openedExpanded.delete(group.id);
+        else this.openedExpanded.add(group.id);
+        this.render();
+      };
+      makeActivatable(more, toggle, () => undefined);
+      more.addEventListener("click", toggle);
+    }
+  }
+
+  private renderOpenedRow(section: HTMLElement, group: TerminalGroup, opened: OpenedFile): void {
+    const file = this.app.vault.getAbstractFileByPath(opened.path);
+    if (!(file instanceof TFile)) return;
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-opened-row" });
+    setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "file");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: file.basename });
+    hint(
+      row.createSpan({ cls: `terminus-sidebar-note-tag is-${opened.kind}`, text: opened.kind }),
+      opened.kind === "edited" ? "Claude changed it" : "Claude read it"
+    );
+    setTooltip(row, file.path);
+    const add = () => this.plugin.groupStore.addNotes(group.id, [file.path]);
+    const hide = () => this.plugin.groups.hideOpened(group.id, file.path);
+    const open = () => {
+      // Its own tab if one is open; otherwise a new one in no group, since
+      // a group's tab would make it one of the group's notes.
+      let existing: WorkspaceLeaf | null = null;
+      this.app.workspace.iterateRootLeaves((leaf) => {
+        if (!existing && this.tabFile(leaf)?.path === file.path) existing = leaf;
+      });
+      if (existing) void this.plugin.groups.showTab(existing);
+      else void this.app.workspace.getLeaf("tab").openFile(file);
+    };
+    const menu = (evt: MouseEvent) => {
+      evt.preventDefault();
+      const m = new TerminusMenu();
+      m.addItem((item) => item.setTitle(`Add to Terminus group “${group.name}”`).setIcon("plus").onClick(add));
+      m.addItem((item) => item.setTitle("Hide").setIcon("eye-off").onClick(hide));
+      m.showAtMouseEvent(evt);
+    };
+    makeActivatable(row, open, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "plus", `Add to Terminus group “${group.name}”`, add);
+    iconButton(actions, "x", "Hide until the session starts over", hide);
+    row.addEventListener("click", open);
+    row.addEventListener("contextmenu", menu);
   }
 
   /**

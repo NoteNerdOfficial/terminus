@@ -5,7 +5,8 @@
 # three Classic ones: SessionStart, SessionEnd, UserPromptSubmit and
 # StopFailure (a turn that ended in an error, the lead's or a subagent's), and,
 # while subagents are tracked, the lead's Agent tool call (PreToolUse),
-# SubagentStart and SubagentStop. Each payload carries its own
+# SubagentStart and SubagentStop; and the Read tool's PostToolUse, which
+# says which files Claude read for the group's "Claude also opened". Each payload carries its own
 # hook_event_name, so they share a script and a route (/session-event)
 # rather than one of each. Only installed while the Multi-agent experience
 # is selected (see provisionSettings.ts).

@@ -53,6 +53,7 @@ describe("session-event bridge output", () => {
   const TOKEN = "bridge-token";
   const server = new ReviewServer();
   let port = 0;
+  const received: unknown[] = [];
 
   before(async () => {
     port = await server.start();
@@ -64,7 +65,10 @@ describe("session-event bridge output", () => {
       // Answers every event, to show only SessionStart's and
       // UserPromptSubmit's answers get out (the two Claude Code adds to the
       // session's context: a Terminus group's notes ride on them).
-      onSessionEvent: () => "NOTE FOR CONTEXT",
+      onSessionEvent: (payload) => {
+        received.push(payload);
+        return "NOTE FOR CONTEXT";
+      },
     });
   });
 
@@ -72,7 +76,7 @@ describe("session-event bridge output", () => {
     await server.stop();
   });
 
-  function bridge(event: string, token = TOKEN): Promise<{ status: number; stdout: string }> {
+  function bridge(event: string, token = TOKEN, extra: object = {}): Promise<{ status: number; stdout: string }> {
     return new Promise((resolve) => {
       const child = execFile(
         "bash",
@@ -80,7 +84,7 @@ describe("session-event bridge output", () => {
         { env: { PATH: process.env.PATH, TERMINUS_HOOK_PORT: String(port), TERMINUS_HOOK_TOKEN: token }, encoding: "utf8" },
         (err, stdout) => resolve({ status: err ? 1 : 0, stdout })
       );
-      child.stdin?.end(JSON.stringify({ hook_event_name: event, session_id: "s1", cwd: "/vault" }));
+      child.stdin?.end(JSON.stringify({ hook_event_name: event, session_id: "s1", cwd: "/vault", ...extra }));
     });
   }
 
@@ -94,6 +98,21 @@ describe("session-event bridge output", () => {
     for (const event of ["SessionEnd", "StopFailure"]) {
       assert.deepEqual(await bridge(event), { status: 0, stdout: "" }, event);
     }
+  });
+
+  // A group's "Claude also opened" hears of each file Claude reads, and
+  // nothing goes back into the session's context.
+  it("passes on the Read tool's PostToolUse, printing nothing", async () => {
+    received.length = 0;
+    const read = { tool_name: "Read", tool_input: { file_path: "/vault/Notes/a.md" } };
+    assert.deepEqual(await bridge("PostToolUse", TOKEN, read), { status: 0, stdout: "" });
+    assert.equal((received[0] as { tool_input?: { file_path?: string } })?.tool_input?.file_path, "/vault/Notes/a.md");
+  });
+
+  it("drops another tool's PostToolUse", async () => {
+    received.length = 0;
+    await bridge("PostToolUse", TOKEN, { tool_name: "Grep", tool_input: { pattern: "x" } });
+    assert.equal(received.length, 0);
   });
 
   it("prints nothing when the token is unknown", async () => {

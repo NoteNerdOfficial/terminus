@@ -87,7 +87,7 @@ var require_fs = __commonJS({
     exports.pathRelative = pathRelative16;
     exports.pathResolve = pathResolve2;
     exports.pathExtname = pathExtname2;
-    exports.pathIsAbsolute = pathIsAbsolute2;
+    exports.pathIsAbsolute = pathIsAbsolute3;
     exports.realPathIfExists = realPathIfExists4;
     exports.fileKind = fileKind3;
     exports.readFileBytesIfExists = readFileBytesIfExists2;
@@ -124,7 +124,7 @@ var require_fs = __commonJS({
     function pathExtname2(filePath) {
       return nodePath.extname(filePath);
     }
-    function pathIsAbsolute2(filePath) {
+    function pathIsAbsolute3(filePath) {
       return nodePath.isAbsolute(filePath);
     }
     async function realPathIfExists4(filePath) {
@@ -1069,11 +1069,15 @@ function addsContext(event) {
   return event === "SessionStart" || event === "UserPromptSubmit";
 }
 function isSessionEvent(value) {
+  var _a7;
   if (typeof value !== "object" || value === null) return false;
   const v3 = value;
   if (typeof v3.hook_event_name !== "string") return false;
   if (SESSION_EVENTS.has(v3.hook_event_name)) return true;
   if (SUBAGENT_EVENTS.has(v3.hook_event_name)) return typeof v3.agent_id === "string";
+  if (v3.hook_event_name === "PostToolUse") {
+    return v3.tool_name === "Read" && typeof ((_a7 = v3.tool_input) == null ? void 0 : _a7.file_path) === "string";
+  }
   return v3.hook_event_name === "PreToolUse" && typeof v3.tool_name === "string" && AGENT_TOOLS.has(v3.tool_name) && typeof v3.tool_input === "object" && v3.tool_input !== null;
 }
 var ReviewServer = class {
@@ -1264,6 +1268,7 @@ var SUBAGENT_EVENTS2 = ["SubagentStart", "SubagentStop"];
 var MATCHER = "Edit|Write|NotebookEdit";
 var BASH_MATCHER = "Bash";
 var AGENT_MATCHER = "Agent|Task";
+var READ_MATCHER = "Read";
 var DEFAULT_TIMEOUT_SECONDS = 15;
 var TURN_END_TIMEOUT_SECONDS = 10;
 var NOTIFICATION_TIMEOUT_SECONDS = 5;
@@ -1286,7 +1291,9 @@ function terminusHooks(paths, options) {
     ...SUBAGENT_EVENTS2.map((event) => ({ event, ...session, wanted: trackSubagents })),
     // The same command path under PreToolUse is only ever this entry, so
     // ensureHook/removeHook's command match finds it beside hook-bridge.sh's.
-    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, wanted: trackSubagents }
+    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, wanted: trackSubagents },
+    // Likewise the only session-event entry under PostToolUse.
+    { event: "PostToolUse", matcher: READ_MATCHER, ...session, wanted: multiAgent }
   ];
 }
 function hookSettingsFile(specs) {
@@ -1720,7 +1727,8 @@ exit 0
 # three Classic ones: SessionStart, SessionEnd, UserPromptSubmit and
 # StopFailure (a turn that ended in an error, the lead's or a subagent's), and,
 # while subagents are tracked, the lead's Agent tool call (PreToolUse),
-# SubagentStart and SubagentStop. Each payload carries its own
+# SubagentStart and SubagentStop; and the Read tool's PostToolUse, which
+# says which files Claude read for the group's "Claude also opened". Each payload carries its own
 # hook_event_name, so they share a script and a route (/session-event)
 # rather than one of each. Only installed while the Multi-agent experience
 # is selected (see provisionSettings.ts).
@@ -18571,6 +18579,32 @@ function draggedVaultFiles(app, evt) {
   return files;
 }
 
+// src/groups/claudeOpened.ts
+function recordOpened(list, path, kind, at3) {
+  const before = list.get(path);
+  list.set(path, { path, kind: (before == null ? void 0 : before.kind) === "edited" ? "edited" : kind, at: at3 });
+}
+function openedInGroup(lists, notes, hidden) {
+  const merged = /* @__PURE__ */ new Map();
+  for (const list of lists) {
+    for (const file of list) {
+      if (notes.includes(file.path) || hidden.has(file.path)) continue;
+      const before = merged.get(file.path);
+      if (!before) {
+        merged.set(file.path, { ...file });
+        continue;
+      }
+      merged.set(file.path, {
+        path: file.path,
+        kind: before.kind === "edited" || file.kind === "edited" ? "edited" : "read",
+        at: Math.max(before.at, file.at)
+      });
+    }
+  }
+  return [...merged.values()].sort((a, b3) => b3.at - a.at);
+}
+var OPENED_SHOWN = 5;
+
 // src/views/TerminalView.ts
 var COMMAND_NAME_DELAY_MS = 3e3;
 var SESSION_DONE_REASONS = /* @__PURE__ */ new Set(["prompt_input_exit", "clear", "logout"]);
@@ -18679,6 +18713,11 @@ var TerminalView = class _TerminalView extends import_obsidian12.ItemView {
      *  already running when Terminus loaded gets the whole list with its next
      *  message. Not saved: a resumed session starts again with SessionStart. */
     this.toldNotes = null;
+    /** Vault files this terminal's Claude session read or edited, and the
+     *  ones the user hid from the group's "Claude also opened" (see
+     *  groups/claudeOpened.ts). Both start over with the session. */
+    this.opened = /* @__PURE__ */ new Map();
+    this.openedHidden = /* @__PURE__ */ new Set();
     /** Set by setState when this view is a restored terminal whose saved
      *  session should be resumed once its shell is ready. */
     this.resumeOnStart = false;
@@ -19190,6 +19229,30 @@ var TerminalView = class _TerminalView extends import_obsidian12.ItemView {
     const known = paths.filter((path) => current.includes(path) && !told.includes(path));
     if (known.length > 0) this.setToldNotes([...told, ...known]);
   }
+  /** What this session read or edited in the vault, less what the user hid. */
+  get claudeOpenedFiles() {
+    return [...this.opened.values()].filter((file) => !this.openedHidden.has(file.path));
+  }
+  /** "×" on a row of the group's "Claude also opened": gone until the
+   *  session starts over. */
+  hideOpened(path) {
+    if (this.openedHidden.has(path)) return;
+    this.openedHidden.add(path);
+    this.plugin.groups.claudeOpenedChanged();
+  }
+  /** Records a file the session read or edited, if it's a vault file.
+   *  Multi-agent only: the list is shown on a group. A repeat read only
+   *  moves the file up the list, so it redraws nothing. */
+  noteOpened(absolutePath, kind) {
+    var _a7;
+    if (this.plugin.experience !== "multi-agent") return;
+    const relative = (0, import_terminus_node_bridge18.pathRelative)(this.plugin.getVaultBasePath(), absolutePath);
+    if (relative.startsWith("..") || (0, import_terminus_node_bridge18.pathIsAbsolute)(relative)) return;
+    if (!(this.app.vault.getAbstractFileByPath(relative) instanceof import_obsidian12.TFile)) return;
+    const before = this.opened.get(relative);
+    recordOpened(this.opened, relative, kind, Date.now());
+    if ((before == null ? void 0 : before.kind) !== ((_a7 = this.opened.get(relative)) == null ? void 0 : _a7.kind)) this.plugin.groups.claudeOpenedChanged();
+  }
   /** SessionStart / SessionEnd / UserPromptSubmit, and the subagent events.
    *  SessionStart and UserPromptSubmit are installed in both experiences
    *  (indirect-write detection needs its reset and its turn-start signal);
@@ -19206,6 +19269,11 @@ var TerminalView = class _TerminalView extends import_obsidian12.ItemView {
         this.hookedFiles.clear();
         this.shellSnapshots.clear();
         this.turnBaselines.clear();
+        if (this.opened.size > 0 || this.openedHidden.size > 0) {
+          this.opened.clear();
+          this.openedHidden.clear();
+          this.plugin.groups.claudeOpenedChanged();
+        }
         this.plugin.sessionLog.sessionStarted(this.token, payload.session_id);
         this.rememberClaudeSession(payload.session_id, payload.cwd);
         this.typePendingPrompt();
@@ -19225,6 +19293,9 @@ var TerminalView = class _TerminalView extends import_obsidian12.ItemView {
       case "SessionEnd":
         store.sessionEnded(this.token);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);
+        break;
+      case "PostToolUse":
+        this.noteOpened(payload.tool_input.file_path, "read");
         break;
       case "PreToolUse":
         if (this.plugin.tracksSubagents) {
@@ -19910,6 +19981,7 @@ var TerminalView = class _TerminalView extends import_obsidian12.ItemView {
       this.noteActivity(diff.filePath);
       this.plugin.agentSessionStore.fileEdited(this.token, diff.filePath, sessionIdentity(payload), payload.prompt_id);
       this.plugin.agentBrowser.agentEditing(this.token, diff);
+      this.noteOpened(diff.filePath, "edited");
     }
     this.hookedFiles.add(diff.filePath);
     const editAgent = this.plugin.tracksSubagents && payload.agent_id ? { id: payload.agent_id, type: (_a7 = payload.agent_type) != null ? _a7 : "" } : null;
@@ -25474,6 +25546,9 @@ var TerminusSidebarView = class extends import_obsidian25.ItemView {
     /** "Open outside groups" is folded until opened: most tabs are in no
      *  group, and the list is only there to pull one in. */
     this.outsideOpen = false;
+    /** Groups whose "Claude also opened" shows every file, not just the
+     *  most recent few. */
+    this.openedExpanded = /* @__PURE__ */ new Set();
     this.snoozedOpen = false;
     /** Every re-render goes through here (see renderGuard.ts). */
     this.render = () => this.guardedRender();
@@ -25719,6 +25794,70 @@ var TerminusSidebarView = class extends import_obsidian25.ItemView {
     for (const view of members) this.renderTerminal(body, view);
     for (const leaf of tools) this.renderTab(body, leaf, group);
     this.renderNotes(body, group);
+    this.renderOpened(body, group);
+  }
+  /**
+   * Vault files the group's Claude sessions read or edited that aren't its
+   * notes: muted, under the notes, the most recent few unless expanded.
+   * Never added on their own; "+" makes one a note, × hides it until the
+   * session starts over. Opening one doesn't put it in the group.
+   */
+  renderOpened(body, group) {
+    const opened = this.plugin.groups.claudeOpened(group.id);
+    if (opened.length === 0) return;
+    const section = body.createDiv({ cls: "terminus-sidebar-notes terminus-sidebar-opened" });
+    const heading2 = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
+    heading2.createSpan({ text: "Claude also opened" });
+    (0, import_obsidian25.setTooltip)(heading2, "Files Claude read or edited that aren't in this Terminus group. Add one to tell every session in the group about it.");
+    const expanded = this.openedExpanded.has(group.id);
+    const shown = expanded ? opened : opened.slice(0, OPENED_SHOWN);
+    for (const file of shown) this.renderOpenedRow(section, group, file);
+    if (opened.length > OPENED_SHOWN) {
+      const more = section.createDiv({ cls: "terminus-sidebar-opened-more", text: expanded ? "Show fewer" : `Show all ${opened.length}` });
+      const toggle = () => {
+        if (expanded) this.openedExpanded.delete(group.id);
+        else this.openedExpanded.add(group.id);
+        this.render();
+      };
+      makeActivatable(more, toggle, () => void 0);
+      more.addEventListener("click", toggle);
+    }
+  }
+  renderOpenedRow(section, group, opened) {
+    const file = this.app.vault.getAbstractFileByPath(opened.path);
+    if (!(file instanceof import_obsidian25.TFile)) return;
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-opened-row" });
+    (0, import_obsidian25.setIcon)(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "file");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: file.basename });
+    hint(
+      row.createSpan({ cls: `terminus-sidebar-note-tag is-${opened.kind}`, text: opened.kind }),
+      opened.kind === "edited" ? "Claude changed it" : "Claude read it"
+    );
+    (0, import_obsidian25.setTooltip)(row, file.path);
+    const add = () => this.plugin.groupStore.addNotes(group.id, [file.path]);
+    const hide = () => this.plugin.groups.hideOpened(group.id, file.path);
+    const open = () => {
+      let existing = null;
+      this.app.workspace.iterateRootLeaves((leaf) => {
+        var _a7;
+        if (!existing && ((_a7 = this.tabFile(leaf)) == null ? void 0 : _a7.path) === file.path) existing = leaf;
+      });
+      if (existing) void this.plugin.groups.showTab(existing);
+      else void this.app.workspace.getLeaf("tab").openFile(file);
+    };
+    const menu = (evt) => {
+      evt.preventDefault();
+      const m2 = new TerminusMenu();
+      m2.addItem((item) => item.setTitle(`Add to Terminus group \u201C${group.name}\u201D`).setIcon("plus").onClick(add));
+      m2.addItem((item) => item.setTitle("Hide").setIcon("eye-off").onClick(hide));
+      m2.showAtMouseEvent(evt);
+    };
+    makeActivatable(row, open, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "plus", `Add to Terminus group \u201C${group.name}\u201D`, add);
+    iconButton(actions, "x", "Hide until the session starts over", hide);
+    row.addEventListener("click", open);
+    row.addEventListener("contextmenu", menu);
   }
   /**
    * A group's notes: the main note first, then the rest, each marked "not
@@ -30423,6 +30562,7 @@ function tabsShowingNote(tabs, groupId, path) {
 
 // src/groups/ExplorerNoteDots.ts
 var NOTE_CLASS = "terminus-group-note";
+var OPENED_CLASS = "terminus-claude-opened";
 var DOT_STEP_PX = 9;
 var ExplorerNoteDots = class {
   constructor(plugin) {
@@ -30471,15 +30611,28 @@ var ExplorerNoteDots = class {
     }
   }
   refresh() {
-    const colours = this.plugin.experience === "multi-agent" ? this.noteColours() : /* @__PURE__ */ new Map();
+    const multiAgent = this.plugin.experience === "multi-agent";
+    const colours = multiAgent ? this.noteColours() : /* @__PURE__ */ new Map();
+    const opened = multiAgent ? this.openedRing() : null;
     for (const explorer of this.explorerEls()) {
       explorer.querySelectorAll(".nav-file-title[data-path]").forEach((row) => {
         var _a7;
-        const found = colours.get((_a7 = row.dataset.path) != null ? _a7 : "");
+        const path = (_a7 = row.dataset.path) != null ? _a7 : "";
+        const found = colours.get(path);
         if (found) decorate(row, found);
         else if (row.hasClass(NOTE_CLASS)) undecorate(row);
+        if (opened == null ? void 0 : opened.paths.has(path)) {
+          row.addClass(OPENED_CLASS);
+          row.setCssProps({ "--terminus-opened-ring": opened.colour });
+        } else if (row.hasClass(OPENED_CLASS)) unring(row);
       });
     }
+  }
+  /** The selected group's "Claude also opened", and its colour. */
+  openedRing() {
+    const group = this.plugin.groupStore.get(this.plugin.groupStore.activeGroupId);
+    if (!group || !isOpenGroup(group)) return null;
+    return { paths: new Set(this.plugin.groups.claudeOpened(group.id).map((file) => file.path)), colour: group.color };
   }
   /** Vault path → the colours of the open groups it's a note in. */
   noteColours() {
@@ -30497,6 +30650,7 @@ var ExplorerNoteDots = class {
     this.observers.clear();
     for (const explorer of this.explorerEls()) {
       explorer.querySelectorAll(`.${NOTE_CLASS}`).forEach(undecorate);
+      explorer.querySelectorAll(`.${OPENED_CLASS}`).forEach(unring);
     }
   }
 };
@@ -30514,6 +30668,10 @@ function undecorate(row) {
   row.removeClass(NOTE_CLASS);
   row.setCssProps({ "--terminus-note-dot": "", "--terminus-note-dots-more": "", "--terminus-note-dots-room": "" });
 }
+function unring(row) {
+  row.removeClass(OPENED_CLASS);
+  row.setCssProps({ "--terminus-opened-ring": "" });
+}
 
 // src/groups/GroupController.ts
 var GroupController = class {
@@ -30527,6 +30685,7 @@ var GroupController = class {
     this.statusEl = null;
     this.wakeTimer = null;
     this.tabs = new TabVisibility(plugin);
+    this.explorerDots = new ExplorerNoteDots(plugin);
   }
   get multiAgent() {
     return this.plugin.experience === "multi-agent";
@@ -30580,7 +30739,7 @@ var GroupController = class {
     });
     this.refreshStatus();
     this.registerCommands();
-    new ExplorerNoteDots(plugin).register();
+    this.explorerDots.register();
   }
   registerCommands() {
     const { plugin } = this;
@@ -30774,6 +30933,21 @@ var GroupController = class {
       if (file instanceof import_obsidian29.TFile && leaf && !out.some((o2) => o2.file === file)) out.push({ leaf, file });
     }
     return out;
+  }
+  /** The group's "Claude also opened": vault files its sessions read or
+   *  edited that aren't its notes, most recent first (see claudeOpened). */
+  claudeOpened(groupId) {
+    const lists = this.terminalsIn(groupId).map((view) => view.claudeOpenedFiles);
+    return openedInGroup(lists, this.store.notesOf(groupId), /* @__PURE__ */ new Set());
+  }
+  /** "×" on one: hidden in each of the group's sessions until it starts over. */
+  hideOpened(groupId, path) {
+    for (const view of this.terminalsIn(groupId)) view.hideOpened(path);
+  }
+  /** A session's list changed: the sidebar and the explorer's rings redraw. */
+  claudeOpenedChanged() {
+    this.explorerDots.schedule();
+    this.plugin.refreshTerminusViews();
   }
   /** The group's note changes some running Claude session in it hasn't
    *  been told yet: what the sidebar marks "adding" and "removing". */

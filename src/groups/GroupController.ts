@@ -13,6 +13,7 @@ import { leafForPlacement, type OpenPlacement } from "../util/leafPlacement";
 import { isTerminusView, notesShownInGroups, tabsShowingNote, type GroupTab } from "./groupTabNotes";
 import { pendingNoteChanges } from "./groupNotesContext";
 import { ExplorerNoteDots } from "./ExplorerNoteDots";
+import { openedInGroup, type OpenedFile } from "./claudeOpened";
 import type TerminusPlugin from "../main";
 
 /** Ungrouped, or a group id. */
@@ -35,9 +36,11 @@ export class GroupController {
   /** Each session's last status, to spot a turn starting or ending. */
   private lastSessionStatus = new Map<string, string>();
   private statusEl: HTMLElement | null = null;
+  private readonly explorerDots: ExplorerNoteDots;
 
   constructor(private readonly plugin: TerminusPlugin) {
     this.tabs = new TabVisibility(plugin);
+    this.explorerDots = new ExplorerNoteDots(plugin);
   }
 
   private get multiAgent(): boolean {
@@ -111,7 +114,7 @@ export class GroupController {
     this.refreshStatus();
 
     this.registerCommands();
-    new ExplorerNoteDots(plugin).register();
+    this.explorerDots.register();
   }
 
   private registerCommands(): void {
@@ -311,6 +314,24 @@ export class GroupController {
       if (file instanceof TFile && leaf && !out.some((o) => o.file === file)) out.push({ leaf, file });
     }
     return out;
+  }
+
+  /** The group's "Claude also opened": vault files its sessions read or
+   *  edited that aren't its notes, most recent first (see claudeOpened). */
+  claudeOpened(groupId: string): OpenedFile[] {
+    const lists = this.terminalsIn(groupId).map((view) => view.claudeOpenedFiles);
+    return openedInGroup(lists, this.store.notesOf(groupId), new Set());
+  }
+
+  /** "×" on one: hidden in each of the group's sessions until it starts over. */
+  hideOpened(groupId: string, path: string): void {
+    for (const view of this.terminalsIn(groupId)) view.hideOpened(path);
+  }
+
+  /** A session's list changed: the sidebar and the explorer's rings redraw. */
+  claudeOpenedChanged(): void {
+    this.explorerDots.schedule();
+    this.plugin.refreshTerminusViews();
   }
 
   /** The group's note changes some running Claude session in it hasn't

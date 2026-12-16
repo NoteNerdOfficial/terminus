@@ -2,6 +2,7 @@ import { isOpenGroup } from "../state/GroupStore";
 import type TerminusPlugin from "../main";
 
 const NOTE_CLASS = "terminus-group-note";
+const OPENED_CLASS = "terminus-claude-opened";
 /** Room each further dot takes, left of the first (see custom.css). */
 const DOT_STEP_PX = 9;
 
@@ -10,6 +11,11 @@ const DOT_STEP_PX = 9;
  * that's one of the group's notes, one per open group it's in (Multi-agent
  * only). The dot itself is CSS (`.terminus-group-note::after`); this sets
  * the class and the colours on the explorer's rows.
+ *
+ * A hollow ring (`.terminus-claude-opened::before`) marks a file a Claude
+ * session in the selected group read or edited that isn't one of that
+ * group's notes: "Claude opened this; it isn't in your group". Only the
+ * selected group's, so it answers the question for the work in view.
  *
  * The explorer adds rows as folders open and files appear, so each
  * explorer's tree is watched for added rows and redecorated on the next
@@ -37,7 +43,7 @@ export class ExplorerNoteDots {
     this.plugin.register(() => this.dispose());
   }
 
-  private schedule = (): void => {
+  schedule = (): void => {
     if (this.frame !== null) return;
     this.frame = window.requestAnimationFrame(() => {
       this.frame = null;
@@ -68,14 +74,28 @@ export class ExplorerNoteDots {
   }
 
   private refresh(): void {
-    const colours = this.plugin.experience === "multi-agent" ? this.noteColours() : new Map<string, string[]>();
+    const multiAgent = this.plugin.experience === "multi-agent";
+    const colours = multiAgent ? this.noteColours() : new Map<string, string[]>();
+    const opened = multiAgent ? this.openedRing() : null;
     for (const explorer of this.explorerEls()) {
       explorer.querySelectorAll<HTMLElement>(".nav-file-title[data-path]").forEach((row) => {
-        const found = colours.get(row.dataset.path ?? "");
+        const path = row.dataset.path ?? "";
+        const found = colours.get(path);
         if (found) decorate(row, found);
         else if (row.hasClass(NOTE_CLASS)) undecorate(row);
+        if (opened?.paths.has(path)) {
+          row.addClass(OPENED_CLASS);
+          row.setCssProps({ "--terminus-opened-ring": opened.colour });
+        } else if (row.hasClass(OPENED_CLASS)) unring(row);
       });
     }
+  }
+
+  /** The selected group's "Claude also opened", and its colour. */
+  private openedRing(): { paths: Set<string>; colour: string } | null {
+    const group = this.plugin.groupStore.get(this.plugin.groupStore.activeGroupId);
+    if (!group || !isOpenGroup(group)) return null;
+    return { paths: new Set(this.plugin.groups.claudeOpened(group.id).map((file) => file.path)), colour: group.color };
   }
 
   /** Vault path → the colours of the open groups it's a note in. */
@@ -94,6 +114,7 @@ export class ExplorerNoteDots {
     this.observers.clear();
     for (const explorer of this.explorerEls()) {
       explorer.querySelectorAll<HTMLElement>(`.${NOTE_CLASS}`).forEach(undecorate);
+      explorer.querySelectorAll<HTMLElement>(`.${OPENED_CLASS}`).forEach(unring);
     }
   }
 }
@@ -112,4 +133,9 @@ function decorate(row: HTMLElement, colours: string[]): void {
 function undecorate(row: HTMLElement): void {
   row.removeClass(NOTE_CLASS);
   row.setCssProps({ "--terminus-note-dot": "", "--terminus-note-dots-more": "", "--terminus-note-dots-room": "" });
+}
+
+function unring(row: HTMLElement): void {
+  row.removeClass(OPENED_CLASS);
+  row.setCssProps({ "--terminus-opened-ring": "" });
 }

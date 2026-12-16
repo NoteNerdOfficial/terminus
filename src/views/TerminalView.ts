@@ -7,6 +7,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import {
   pathJoin,
   pathRelative,
+  pathIsAbsolute,
   pathBasename,
   randomHex,
   getAllEnvVars,
@@ -57,6 +58,7 @@ import { savedDepth } from "../agentApi/policy";
 import { sessionStartContext } from "../agentApi/skill";
 import { parseObsidianFileUri } from "../groups/draggedFiles";
 import { composeNotesContext, composeNotesDelta, joinContext, notePathDisplay } from "../groups/groupNotesContext";
+import { recordOpened, type OpenedFile, type OpenedKind } from "../groups/claudeOpened";
 import { HOOK_SETTINGS_FILE } from "../hooks/hookSpecs";
 import { titleFromBranch, titleFromClaude, titleFromCommand, titleFromPrompt } from "../groups/groupNaming";
 import { errorMessage } from "../util/errors";
@@ -238,6 +240,11 @@ export class TerminalView extends ItemView {
    *  already running when Terminus loaded gets the whole list with its next
    *  message. Not saved: a resumed session starts again with SessionStart. */
   private toldNotes: string[] | null = null;
+  /** Vault files this terminal's Claude session read or edited, and the
+   *  ones the user hid from the group's "Claude also opened" (see
+   *  groups/claudeOpened.ts). Both start over with the session. */
+  private readonly opened = new Map<string, OpenedFile>();
+  private readonly openedHidden = new Set<string>();
   /** Set by setState when this view is a restored terminal whose saved
    *  session should be resumed once its shell is ready. */
   private resumeOnStart = false;
@@ -887,6 +894,32 @@ export class TerminalView extends ItemView {
     if (known.length > 0) this.setToldNotes([...told, ...known]);
   }
 
+  /** What this session read or edited in the vault, less what the user hid. */
+  get claudeOpenedFiles(): OpenedFile[] {
+    return [...this.opened.values()].filter((file) => !this.openedHidden.has(file.path));
+  }
+
+  /** "×" on a row of the group's "Claude also opened": gone until the
+   *  session starts over. */
+  hideOpened(path: string): void {
+    if (this.openedHidden.has(path)) return;
+    this.openedHidden.add(path);
+    this.plugin.groups.claudeOpenedChanged();
+  }
+
+  /** Records a file the session read or edited, if it's a vault file.
+   *  Multi-agent only: the list is shown on a group. A repeat read only
+   *  moves the file up the list, so it redraws nothing. */
+  private noteOpened(absolutePath: string, kind: OpenedKind): void {
+    if (this.plugin.experience !== "multi-agent") return;
+    const relative = pathRelative(this.plugin.getVaultBasePath(), absolutePath);
+    if (relative.startsWith("..") || pathIsAbsolute(relative)) return;
+    if (!(this.app.vault.getAbstractFileByPath(relative) instanceof TFile)) return;
+    const before = this.opened.get(relative);
+    recordOpened(this.opened, relative, kind, Date.now());
+    if (before?.kind !== this.opened.get(relative)?.kind) this.plugin.groups.claudeOpenedChanged();
+  }
+
   /** SessionStart / SessionEnd / UserPromptSubmit, and the subagent events.
    *  SessionStart and UserPromptSubmit are installed in both experiences
    *  (indirect-write detection needs its reset and its turn-start signal);
@@ -904,6 +937,12 @@ export class TerminalView extends ItemView {
         this.hookedFiles.clear();
         this.shellSnapshots.clear();
         this.turnBaselines.clear();
+        // The new session hasn't opened anything yet.
+        if (this.opened.size > 0 || this.openedHidden.size > 0) {
+          this.opened.clear();
+          this.openedHidden.clear();
+          this.plugin.groups.claudeOpenedChanged();
+        }
         this.plugin.sessionLog.sessionStarted(this.token, payload.session_id);
         this.rememberClaudeSession(payload.session_id, payload.cwd);
         this.typePendingPrompt();
@@ -928,6 +967,9 @@ export class TerminalView extends ItemView {
       case "SessionEnd":
         store.sessionEnded(this.token);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);
+        break;
+      case "PostToolUse":
+        this.noteOpened(payload.tool_input.file_path, "read");
         break;
       case "PreToolUse":
         if (this.plugin.tracksSubagents) {
@@ -1758,6 +1800,7 @@ export class TerminalView extends ItemView {
       // A page in the Terminus browser built from this file shows the
       // session's companion at the part being changed.
       this.plugin.agentBrowser.agentEditing(this.token, diff);
+      this.noteOpened(diff.filePath, "edited");
     }
     // Accounted for by a hook, so the shell-change check must not report it
     // (see checkShellChanges). Tracked even with that check off: the setting

@@ -42,7 +42,8 @@ export interface RegisteredPanel {
   onNeedsAttention(payload: NotificationHookPayload | undefined): void;
 
   /** SessionStart, SessionEnd, UserPromptSubmit and StopFailure, plus the lead's Agent
-   *  tool call, SubagentStart and SubagentStop when subagents are tracked --
+   *  tool call, SubagentStart and SubagentStop when subagents are tracked,
+   *  and the Read tool's PostToolUse in Multi-agent --
    *  all from the session-event bridge, installed only in the Multi-agent
    *  experience. May return text for the hook to print, which Claude Code
    *  adds to the session's context: only ever for SessionStart and
@@ -85,6 +86,9 @@ function isSessionEvent(value: unknown): value is SessionEventHookPayload {
   if (SESSION_EVENTS.has(v.hook_event_name)) return true;
   // The rest feed subagent attribution, which needs the fields checked here.
   if (SUBAGENT_EVENTS.has(v.hook_event_name)) return typeof v.agent_id === "string";
+  if (v.hook_event_name === "PostToolUse") {
+    return v.tool_name === "Read" && typeof (v.tool_input as { file_path?: unknown } | null)?.file_path === "string";
+  }
   return (
     v.hook_event_name === "PreToolUse" &&
     typeof v.tool_name === "string" &&

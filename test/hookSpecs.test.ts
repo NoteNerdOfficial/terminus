@@ -33,6 +33,9 @@ describe("the --settings hooks file", () => {
     const tracked = hookSettingsFile(terminusHooks(paths, { experience: "multi-agent", trackSubagents: true }));
     assert.ok(tracked.hooks.SubagentStart && tracked.hooks.SubagentStop);
     assert.deepStrictEqual(tracked.hooks.PreToolUse?.map((e) => e.matcher), ["Edit|Write|NotebookEdit", "Bash", "Agent|Task"]);
+    // Which files Claude read, for a group's "Claude also opened": Multi-agent only.
+    assert.deepStrictEqual(multi.hooks.PostToolUse?.map((e) => e.matcher), ["Bash", "Read"]);
+    assert.deepStrictEqual(classic.hooks.PostToolUse?.map((e) => e.matcher), ["Bash"]);
   });
 
   it("quotes a bridge path with a space, the same way as the vault's file", () => {
@@ -44,6 +47,6 @@ describe("the --settings hooks file", () => {
   it("lists an unwanted hook for removal from the vault's file rather than dropping it", () => {
     const specs = terminusHooks(paths, { experience: "classic", trackSubagents: false });
     const unwanted = specs.filter((s) => !s.wanted).map((s) => s.event);
-    assert.deepStrictEqual(unwanted.sort(), ["PreToolUse", "SessionEnd", "StopFailure", "SubagentStart", "SubagentStop"]);
+    assert.deepStrictEqual(unwanted.sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "StopFailure", "SubagentStart", "SubagentStop"]);
   });
 });

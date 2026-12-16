@@ -5981,6 +5981,31 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   color: var(--color-red);
 }
 
+/* "Claude also opened": quieter than the notes, which are the work. */
+.terminus-sidebar-opened {
+  border-top-style: dashed;
+}
+
+.terminus-sidebar-opened-row .terminus-sidebar-terminal-name {
+  color: var(--text-muted);
+}
+
+.terminus-sidebar-note-tag.is-edited {
+  border-color: rgba(var(--color-orange-rgb), 0.5);
+  color: var(--color-orange);
+}
+
+.terminus-sidebar-opened-more {
+  padding: 2px 8px 2px 30px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+  cursor: var(--cursor);
+}
+
+.terminus-sidebar-opened-more:hover {
+  color: var(--text-muted);
+}
+
 .terminus-sidebar-notes-pending {
   display: flex;
   align-items: center;
@@ -6009,6 +6034,27 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   border-radius: 50%;
   background-color: var(--terminus-note-dot);
   box-shadow: var(--terminus-note-dots-more, none);
+}
+
+/* A file a Claude session in the selected group read or edited that isn't
+   one of its notes: a hollow ring in the group's colour, against a note's
+   filled dot. Drawn last in the row, after any dots. */
+.nav-file-title.terminus-claude-opened::before {
+  content: "";
+  order: 1;
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: auto;
+  margin-inline-end: 2px;
+  border: 1.5px solid var(--terminus-opened-ring);
+  border-radius: 50%;
+}
+
+.nav-file-title.terminus-claude-opened.terminus-group-note::before {
+  margin-inline-start: 5px;
 }
 
 /**
