@@ -9,6 +9,8 @@
  * request. Pure, so it's tested without Obsidian.
  */
 
+import { closestEntry, isFolderEntry, isIgnored } from "./groupEntries";
+
 /** More than this and the list is cut, pointing at the sidebar for the rest:
  *  a group's notes should never be able to flood a session's context. */
 export const MAX_LISTED_NOTES = 50;
@@ -36,7 +38,7 @@ export function notePathDisplay(vaultBase: string, sessionCwd: string | null): N
 export function composeNotesContext(notes: readonly string[], display: NotePathDisplay): string | null {
   if (notes.length === 0) return null;
   return [
-    "The user is working on these notes, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
+    "The user is working on these files, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
     ...listed(notes, display),
   ].join("\n");
 }
@@ -47,10 +49,61 @@ export function composeNotesDelta(told: readonly string[], current: readonly str
   const { added, removed } = diffNotes(told, current);
   if (added.length === 0 && removed.length === 0) return null;
   return [
-    "The user changed the notes in their Terminus group:",
-    ...cap(added, (p) => `+ ${display(p)}`),
-    ...cap(removed, (p) => `- ${display(p)} (no longer part of the work)`),
+    "The user changed the files in their Terminus group:",
+    ...cap(added, (p) => `+ ${shown(p, display)}`),
+    ...cap(removed, (p) => `- ${shown(p, display)} (no longer part of the work)`),
   ].join("\n");
+}
+
+/** The files to ignore, for SessionStart. Null when there are none. */
+export function composeIgnoredContext(ignored: readonly string[], display: NotePathDisplay): string | null {
+  if (ignored.length === 0) return null;
+  return [
+    "The user asked you to ignore these files for this work, listed in their Terminus group. Don't read them or rely on what they say, even where another file points to them:",
+    ...listed(ignored, display),
+  ].join("\n");
+}
+
+/** What changed in the files to ignore since the session was last told,
+ *  for UserPromptSubmit. Null when nothing did. */
+export function composeIgnoredDelta(told: readonly string[], current: readonly string[], display: NotePathDisplay): string | null {
+  const { added, removed } = diffNotes(told, current);
+  if (added.length === 0 && removed.length === 0) return null;
+  return [
+    "The user changed which files to ignore in their Terminus group:",
+    ...cap(added, (p) =>
+      isFolderEntry(p)
+        ? `+ ${display(p)} (a folder: ignore everything in it; don't read its files or rely on what they say, including anything you already took from them)`
+        : `+ ${display(p)} (ignore it: don't read it or rely on what it says, including anything you already took from it)`
+    ),
+    ...cap(removed, (p) => `- ${display(p)} (${isFolderEntry(p) ? "a folder, " : ""}no longer ignored; use it if it bears on the request)`),
+  ].join("\n");
+}
+
+/**
+ * The Read hook's answer when Claude goes to read a file the user asked the
+ * group's sessions to ignore, on its own or by its folder: Claude Code's
+ * PreToolUse decision, refusing the read, with the reason Claude is shown.
+ * Null for any other file, which the hook lets through by answering
+ * nothing. A file in the group's files closer than the ignored entry (one
+ * added on its own inside an ignored folder) is let through.
+ */
+export function ignoredReadDenial(
+  vaultPath: string | null,
+  files: readonly string[],
+  ignored: readonly string[],
+  display: NotePathDisplay
+): string | null {
+  if (vaultPath === null || !isIgnored(vaultPath, files, ignored)) return null;
+  const entry = closestEntry(ignored, vaultPath) ?? vaultPath;
+  const what = entry === vaultPath ? display(vaultPath) : `${display(vaultPath)}, which is in ${display(entry)}`;
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: `The user asked you to ignore ${what} (listed under Ignored in their Terminus group), so Terminus stopped this read. Work without it; if you really need it, ask the user to stop ignoring it.`,
+    },
+  });
 }
 
 /** Notes in `current` but not `told`, and the other way round, each in
@@ -86,7 +139,12 @@ export function joinContext(...parts: (string | null | undefined)[]): string | n
 }
 
 function listed(notes: readonly string[], display: NotePathDisplay): string[] {
-  return cap(notes, (p) => `- ${display(p)}`);
+  return cap(notes, (p) => `- ${shown(p, display)}`);
+}
+
+/** An entry as Claude sees it: a folder says it stands for what's in it. */
+function shown(entry: string, display: NotePathDisplay): string {
+  return isFolderEntry(entry) ? `${display(entry)} (a folder: everything in it)` : display(entry);
 }
 
 function cap(paths: readonly string[], line: (p: string) => string): string[] {
@@ -112,7 +170,7 @@ export function startPrompt(paths: readonly string[], toldAsContext: boolean): s
     return paths.length === 1 ? `Read ${paths[0]} and let's work on it.` : `Read ${listWords(paths)} and let's work on them.`;
   }
   const names = paths.map(noteName);
-  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more notes`] : names;
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more files`] : names;
   return `Let's work on ${listWords(shown)}.`;
 }
 

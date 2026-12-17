@@ -101,6 +101,13 @@ const AGENT_MATCHER = "Agent|Task";
  *  and the plugin answers nothing anyway. Grep and Glob aren't matched:
  *  they search files, they don't read them. */
 const READ_MATCHER = "Read";
+/** The Read tool, before it runs, on the session-event bridge too: a file
+ *  the user asked a Terminus group's sessions to ignore is refused (see
+ *  groupNotesContext.ts ignoredReadDenial). Any other read gets an empty
+ *  answer and goes ahead, as it does when Obsidian doesn't answer at all.
+ *  Multi-agent only. Grep, Glob and Bash aren't matched: Claude is also
+ *  told to leave the file alone, and this only backs that up. */
+const IGNORE_READ_MATCHER = "Read";
 // Short: the hook no longer waits on a human decision (see ReviewServer),
 // just a local server round-trip to record the pre-edit snapshot, so this
 // only needs to cover slow disk I/O, not review time.
@@ -121,7 +128,7 @@ const SESSION_EVENT_TIMEOUT_SECONDS = 5;
  * (record each write for review), Stop (turn is over), Notification (Claude
  * needs permission or is waiting on the user) and the Bash pair, plus
  * SessionStart and UserPromptSubmit; in Multi-agent also SessionEnd and
- * StopFailure and the Read tool's PostToolUse, and, while subagents are
+ * StopFailure and the Read tool's PreToolUse and PostToolUse, and, while subagents are
  * tracked, the Agent tool's PreToolUse, SubagentStart and SubagentStop. The ones the options don't
  * call for come back with `wanted: false`.
  */
@@ -142,9 +149,10 @@ export function terminusHooks(paths: BridgePaths, options: HookOptions): HookSpe
     ...MULTI_AGENT_ONLY_EVENTS.map((event) => ({ event, ...session, wanted: multiAgent })),
     ...SHARED_SESSION_EVENTS.map((event) => ({ event, ...session, wanted: true })),
     ...SUBAGENT_EVENTS.map((event) => ({ event, ...session, wanted: trackSubagents })),
-    // The same command path under PreToolUse is only ever this entry, so
-    // ensureHook/removeHook's command match finds it beside hook-bridge.sh's.
-    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, wanted: trackSubagents },
+    // Two session-event entries under PreToolUse, told apart by matcher, so
+    // that one going (subagent tracking off) never takes the other with it.
+    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, distinctMatcher: true, wanted: trackSubagents },
+    { event: "PreToolUse", matcher: IGNORE_READ_MATCHER, ...session, distinctMatcher: true, wanted: multiAgent },
     // Likewise the only session-event entry under PostToolUse.
     { event: "PostToolUse", matcher: READ_MATCHER, ...session, wanted: multiAgent },
   ];

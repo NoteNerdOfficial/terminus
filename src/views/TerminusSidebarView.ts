@@ -12,13 +12,17 @@ import type { GroupTarget } from "../groups/GroupController";
 import { refreshTabPendingDot } from "../terminal/tabHeaderColor";
 import { getGitBranch } from "../git/gitBranch";
 import { COMMUNITY_PLUGIN_URL } from "../pluginVersion";
-import { isNoteStatus, linkNote, noteFile, noteStatus, setNoteStatus } from "../groups/groupNotes";
+import { linkNote, noteFile, noteStatus, setNoteStatus } from "../groups/groupNotes";
 import { addDelegateItem, addForkItem, addMoveItems, showGroupMenu } from "../groups/groupMenus";
-import { draggedVaultFiles, isVaultFileDrag } from "../groups/draggedFiles";
+import { draggedVaultItems, isVaultFileDrag, itemEntry } from "../groups/draggedFiles";
+import { entryName, entryPath, isFolderEntry } from "../groups/groupEntries";
 import { OPENED_SHOWN, type OpenedFile } from "../groups/claudeOpened";
 import type TerminusPlugin from "../main";
 
 export const TERMINUS_SIDEBAR_VIEW_TYPE = "terminus-sidebar";
+
+/** A group's Files rows shown before "Show all N". */
+const FILES_SHOWN = 8;
 
 /** Drag payload: the hook tokens of the terminals being moved. */
 const DRAG_TYPE = "application/x-terminus-terminals";
@@ -56,6 +60,11 @@ export class TerminusSidebarView extends ItemView {
   /** Groups whose "Claude also opened" shows every file, not just the
    *  most recent few. */
   private readonly openedExpanded = new Set<string>();
+  /** Folded sections the user opened ("<group id>:opened", ":ignored"). */
+  private readonly sectionsOpen = new Set<string>();
+  /** Groups whose Files shows every row, not just the first few. */
+  private readonly filesExpanded = new Set<string>();
+  private stuckFrame: number | null = null;
   private snoozedOpen = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: TerminusPlugin) {
@@ -80,6 +89,12 @@ export class TerminusSidebarView extends ItemView {
     this.plugin.agentSessionStore.on("change", this.render);
     this.plugin.pendingChangesStore.on("change", this.render);
     this.guardedRender = guardRenderDuringPress(this, this.contentEl, () => this.renderSafely());
+    // A group's row stays at the top while its card scrolls under it (CSS
+    // sticky); this only rules a line under the one that's pinned.
+    this.registerDomEvent(this.contentEl, "scroll", () => this.queueStuckPass());
+    this.register(() => {
+      if (this.stuckFrame !== null) window.cancelAnimationFrame(this.stuckFrame);
+    });
     this.registerEvent(this.app.workspace.on("layout-change", this.render));
     // Only the highlight changes, in place: rebuilding here would swap out
     // the row under the pointer when a click is what made this pane
@@ -139,6 +154,7 @@ export class TerminusSidebarView extends ItemView {
     try {
       this.renderNow();
       this.refreshTabFocus();
+      this.markStuck();
     } finally {
       this.rendering = false;
     }
@@ -146,6 +162,32 @@ export class TerminusSidebarView extends ItemView {
       this.renderQueued = false;
       window.setTimeout(this.render, 0);
     }
+  }
+
+  /** On a frame, so a fling doesn't measure once per scroll event. */
+  private queueStuckPass(): void {
+    if (this.stuckFrame !== null) return;
+    this.stuckFrame = window.requestAnimationFrame(() => {
+      this.stuckFrame = null;
+      this.markStuck();
+    });
+  }
+
+  /** Marks the group row that's pinned: its card's top has scrolled above
+   *  the pane while the row still rests at the pane's top edge. */
+  private markStuck(): void {
+    const container = this.contentEl;
+    // Sticky counts from inside the pane's padding, which a theme sets, so
+    // the row would park a padding's worth down with rows showing above it
+    // (as the Agent inbox found; see measureStickyOffsets there).
+    const padding = Number.parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+    container.style.setProperty("--terminus-stick-top", `${-padding}px`);
+    const top = container.getBoundingClientRect().top + container.clientTop;
+    container.querySelectorAll<HTMLElement>(".terminus-sidebar-group-card > .terminus-sidebar-group-row").forEach((row) => {
+      const card = row.parentElement;
+      const stuck = !!card && container.scrollTop > 0 && card.getBoundingClientRect().top < top && Math.abs(row.getBoundingClientRect().top - top) < 1;
+      row.toggleClass("is-stuck", stuck);
+    });
   }
 
   private renderNow(): void {
@@ -346,6 +388,7 @@ export class TerminusSidebarView extends ItemView {
     for (const leaf of tools) this.renderTab(body, leaf, group);
     this.renderNotes(body, group);
     this.renderOpened(body, group);
+    this.renderIgnored(body, group);
   }
 
   /**
@@ -358,9 +401,11 @@ export class TerminusSidebarView extends ItemView {
     const opened = this.plugin.groups.claudeOpened(group.id);
     if (opened.length === 0) return;
     const section = body.createDiv({ cls: "terminus-sidebar-notes terminus-sidebar-opened" });
-    const heading = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
-    heading.createSpan({ text: "Claude also opened" });
-    setTooltip(heading, "Files Claude read or edited that aren't in this Terminus group. Add one to tell every session in the group about it.");
+    // Folded to its heading unless opened: the explorer's rings show the
+    // files anyway, and the group's own files matter more.
+    const open = this.foldHeading(section, `${group.id}:opened`, "Claude also opened", opened.length, true);
+    setTooltip(section.firstElementChild as HTMLElement, "Files Claude read or edited that aren't in this Terminus group. Add one to tell every session in the group about it.");
+    if (!open) return;
     const expanded = this.openedExpanded.has(group.id);
     const shown = expanded ? opened : opened.slice(0, OPENED_SHOWN);
     for (const file of shown) this.renderOpenedRow(section, group, file);
@@ -376,6 +421,148 @@ export class TerminusSidebarView extends ItemView {
     }
   }
 
+  /**
+   * A section heading that folds: a chevron, the label and, folded, how
+   * many rows it holds. Returns whether the section is open. A section that
+   * can't fold right now (it needs the user) is open with no chevron.
+   */
+  private foldHeading(section: HTMLElement, key: string, label: string, count: number, foldable: boolean): boolean {
+    const open = !foldable || this.sectionsOpen.has(key);
+    const heading = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
+    if (foldable) {
+      heading.addClass("is-foldable");
+      setIcon(heading.createSpan({ cls: "terminus-sidebar-fold-icon" }), open ? "chevron-down" : "chevron-right");
+    }
+    heading.createSpan({ text: label });
+    if (!open) heading.createSpan({ cls: "terminus-sidebar-notes-count", text: String(count) });
+    if (foldable) {
+      const toggle = () => {
+        if (open) this.sectionsOpen.delete(key);
+        else this.sectionsOpen.add(key);
+        this.render();
+      };
+      makeActivatable(heading, toggle, () => undefined);
+      heading.addEventListener("click", toggle);
+    }
+    return open;
+  }
+
+  /** A folder among the group's files: it stands for everything in it, so
+   *  it has no tab of its own; clicking it shows it in the file explorer. */
+  private renderFolderEntry(section: HTMLElement, group: TerminalGroup, entry: string, state: "adding" | "removing" | null): void {
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-note-row is-folder" });
+    if (state) row.addClass(`is-${state}`);
+    setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "folder");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: entryName(entry) });
+    if (state === "adding") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "adding" }), "Claude hears about it with your next message");
+    else if (state === "removing") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "removing" }), "Claude is told it's gone with your next message");
+    setTooltip(row, `${entry}\nA folder: Claude is told everything in it is part of the work`);
+    if (state === "removing") return;
+    const remove = () => this.plugin.groups.removeNoteFromGroup(group.id, entry);
+    const ignore = () => this.plugin.groupStore.ignore(group.id, [entry]);
+    const menu = (evt: MouseEvent) => {
+      evt.preventDefault();
+      const m = new TerminusMenu();
+      m.addItem((item) => item.setTitle("Remove from Terminus group").setIcon("x").onClick(remove));
+      m.addItem((item) => item.setTitle("Tell Claude to ignore it").setIcon("ban").onClick(ignore));
+      m.showAtMouseEvent(evt);
+    };
+    const reveal = () => this.revealInExplorer(entry);
+    makeActivatable(row, reveal, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "x", "Remove from Terminus group", remove);
+    row.addEventListener("click", reveal);
+    row.addEventListener("contextmenu", menu);
+  }
+
+  /** Shows a folder entry's folder in the file explorer. */
+  private revealInExplorer(entry: string): void {
+    const folder = this.app.vault.getAbstractFileByPath(entryPath(entry));
+    const explorer = this.app.workspace.getLeavesOfType("file-explorer")[0];
+    if (!folder || !explorer) return;
+    void this.app.workspace.revealLeaf(explorer);
+    (explorer.view as { revealInFolder?: (file: unknown) => void }).revealInFolder?.(folder);
+  }
+
+  /**
+   * Files the user asked the group's Claude sessions to ignore: at the foot
+   * of the card, each marked "ignoring" until every running session has
+   * been told. One let back in stays, struck through, until they have.
+   */
+  private renderIgnored(body: HTMLElement, group: TerminalGroup): void {
+    const pending = this.plugin.groups.pendingIgnored(group.id);
+    if (group.ignored.length === 0 && pending.removing.length === 0) return;
+    const section = body.createDiv({ cls: "terminus-sidebar-notes terminus-sidebar-ignored" });
+    const activity = this.plugin.groups.ignoredActivity(group.id);
+    // Folded once settled; open while a change is on its way to Claude or a
+    // session already has an ignored file in its conversation.
+    const needsYou = pending.adding.length > 0 || pending.removing.length > 0 || [...activity.values()].some((a) => a.alreadyRead);
+    const open = this.foldHeading(section, `${group.id}:ignored`, "Ignored", group.ignored.length, !needsYou);
+    if (open && this.plugin.settings.multiAgent.tellClaudeGroupNotes) {
+      section.firstElementChild?.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "· kept out of Claude's context" });
+    }
+    if (!open) return;
+    for (const path of group.ignored) {
+      this.renderIgnoredRow(section, group, path, pending.adding.includes(path), activity.get(path) ?? { alreadyRead: false, refused: 0 });
+    }
+    for (const path of pending.removing) {
+      const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-ignored-row is-removing" });
+      setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "ban");
+      row.createSpan({ cls: "terminus-sidebar-terminal-name", text: entryName(path) });
+      hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "letting back in" }), "Claude is told it may use it again with your next message");
+      setTooltip(row, path);
+    }
+  }
+
+  private renderIgnoredRow(
+    section: HTMLElement,
+    group: TerminalGroup,
+    entry: string,
+    telling: boolean,
+    activity: { alreadyRead: boolean; refused: number }
+  ): void {
+    const folder = isFolderEntry(entry);
+    const target = this.app.vault.getAbstractFileByPath(entryPath(entry));
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-ignored-row" });
+    setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), folder ? "folder-x" : "ban");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: entryName(entry) });
+    // The refused count is a quiet number; at most one tag, the one that
+    // asks something of the user first.
+    if (activity.refused > 0) {
+      const count = row.createSpan({ cls: "terminus-sidebar-refused" });
+      setIcon(count.createSpan({ cls: "terminus-sidebar-refused-icon" }), "shield-x");
+      count.createSpan({ text: String(activity.refused) });
+      hint(count, `Terminus refused ${activity.refused === 1 ? "a read" : `${activity.refused} reads`} of ${folder ? "files in it" : "it"} this session`);
+    }
+    if (activity.alreadyRead) {
+      hint(
+        row.createSpan({ cls: "terminus-sidebar-note-tag is-edited", text: "already read" }),
+        `A session in this group read ${folder ? "something in it" : "it"} before you ignored it, so it's still in that conversation. Type /clear in that terminal to drop it.${telling ? " The others are told to ignore it with your next message." : ""}`
+      );
+    } else if (telling) {
+      hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "ignoring" }), "Claude is told to ignore it with your next message");
+    }
+    setTooltip(row, folder ? `${entry}\nA folder: everything in it is ignored` : entry);
+    const stop = () => this.plugin.groupStore.unignore(group.id, entry);
+    const add = () => this.plugin.groupStore.addNotes(group.id, [entry]);
+    const open = () => {
+      if (folder) this.revealInExplorer(entry);
+      else if (target instanceof TFile) void this.app.workspace.getLeaf("tab").openFile(target);
+    };
+    const menu = (evt: MouseEvent) => {
+      evt.preventDefault();
+      const m = new TerminusMenu();
+      m.addItem((item) => item.setTitle("Stop ignoring").setIcon("undo-2").onClick(stop));
+      m.addItem((item) => item.setTitle(`Add to Terminus group “${group.name}”`).setIcon("plus").onClick(add));
+      m.showAtMouseEvent(evt);
+    };
+    makeActivatable(row, open, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "undo-2", "Stop ignoring", stop);
+    row.addEventListener("click", open);
+    row.addEventListener("contextmenu", menu);
+  }
+
   private renderOpenedRow(section: HTMLElement, group: TerminalGroup, opened: OpenedFile): void {
     const file = this.app.vault.getAbstractFileByPath(opened.path);
     if (!(file instanceof TFile)) return;
@@ -389,6 +576,7 @@ export class TerminusSidebarView extends ItemView {
     setTooltip(row, file.path);
     const add = () => this.plugin.groupStore.addNotes(group.id, [file.path]);
     const hide = () => this.plugin.groups.hideOpened(group.id, file.path);
+    const ignore = () => this.plugin.groupStore.ignore(group.id, [file.path]);
     const open = () => {
       // Its own tab if one is open; otherwise a new one in no group, since
       // a group's tab would make it one of the group's notes.
@@ -403,12 +591,14 @@ export class TerminusSidebarView extends ItemView {
       evt.preventDefault();
       const m = new TerminusMenu();
       m.addItem((item) => item.setTitle(`Add to Terminus group “${group.name}”`).setIcon("plus").onClick(add));
+      m.addItem((item) => item.setTitle("Tell Claude to ignore it").setIcon("ban").onClick(ignore));
       m.addItem((item) => item.setTitle("Hide").setIcon("eye-off").onClick(hide));
       m.showAtMouseEvent(evt);
     };
     makeActivatable(row, open, menu);
     const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
     iconButton(actions, "plus", `Add to Terminus group “${group.name}”`, add);
+    iconButton(actions, "ban", "Tell Claude to ignore it", ignore);
     iconButton(actions, "x", "Hide until the session starts over", hide);
     row.addEventListener("click", open);
     row.addEventListener("contextmenu", menu);
@@ -424,24 +614,49 @@ export class TerminusSidebarView extends ItemView {
     const pending = this.plugin.groups.pendingNotes(group.id);
     const section = body.createDiv({ cls: "terminus-sidebar-notes" });
     const heading = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
-    heading.createSpan({ text: "Notes" });
+    heading.createSpan({ text: "Files" });
     if (group.notes.length > 0 && this.plugin.settings.multiAgent.tellClaudeGroupNotes) {
-      heading.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "· Claude knows these" });
+      heading.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "· in Claude's context" });
     }
     if (group.notes.length === 0 && pending.removing.length === 0) {
-      section.createDiv({ cls: "terminus-sidebar-notes-empty", text: "No notes yet. Drag notes here, or right-click them in the file explorer." });
+      section.createDiv({ cls: "terminus-sidebar-notes-empty", text: "No files yet. Drag files or folders here, or right-click them in the file explorer." });
     }
-    for (const path of group.notes) this.renderNote(section, group, path, pending.adding.includes(path) ? "adding" : null);
+    // The first few, unless expanded; the main note and anything on its way
+    // to Claude show regardless, so nothing that needs a look is hidden.
+    const expanded = this.filesExpanded.has(group.id);
+    const shown = expanded || group.notes.length <= FILES_SHOWN + 1
+      ? group.notes
+      : group.notes.filter((path, i) => i < FILES_SHOWN || path === group.note || pending.adding.includes(path));
+    for (const path of shown) this.renderNote(section, group, path, pending.adding.includes(path) ? "adding" : null);
+    if (shown.length < group.notes.length || expanded) {
+      const more = section.createDiv({
+        cls: "terminus-sidebar-opened-more",
+        text: expanded ? "Show fewer" : `Show all ${group.notes.length}`,
+      });
+      const toggle = () => {
+        if (expanded) this.filesExpanded.delete(group.id);
+        else this.filesExpanded.add(group.id);
+        this.render();
+      };
+      makeActivatable(more, toggle, () => undefined);
+      more.addEventListener("click", toggle);
+    }
     for (const path of pending.removing) this.renderNote(section, group, path, "removing");
-    const changes = pending.adding.length + pending.removing.length;
+    const ignoredPending = this.plugin.groups.pendingIgnored(group.id);
+    const changes = pending.adding.length + pending.removing.length + ignoredPending.adding.length + ignoredPending.removing.length;
     if (changes > 0) {
       const line = section.createDiv({ cls: "terminus-sidebar-notes-pending" });
       setIcon(line.createSpan({ cls: "terminus-meta-icon" }), "clock");
-      line.createSpan({ text: `${changes} ${changes === 1 ? "change goes" : "changes go"} to Claude with your next message` });
+      // The rows' tags say which; this says when.
+      line.createSpan({ text: "Goes to Claude with your next message" });
     }
   }
 
   private renderNote(section: HTMLElement, group: TerminalGroup, path: string, state: "adding" | "removing" | null): void {
+    if (isFolderEntry(path)) {
+      this.renderFolderEntry(section, group, path, state);
+      return;
+    }
     const file = this.app.vault.getAbstractFileByPath(path);
     const tab = state === "removing" ? null : this.plugin.groups.noteTab(group.id, path);
     const isMain = group.note === path;
@@ -454,10 +669,6 @@ export class TerminusSidebarView extends ItemView {
 
     setIcon(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), isMain ? "star" : "file-text");
     row.createSpan({ cls: "terminus-sidebar-terminal-name", text: file instanceof TFile ? file.basename : pathBasename(path) });
-    if (isMain && file instanceof TFile) {
-      const status = noteStatus(this.plugin, file);
-      if (status) row.createSpan({ cls: `terminus-sidebar-note-status is-${isNoteStatus(status) ? status : "other"}`, text: status });
-    }
     if (state === "adding") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "adding" }), "Claude hears about it with your next message");
     else if (state === "removing") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "removing" }), "Claude is told it's gone with your next message");
     else if (!tab) hint(row.createSpan({ cls: "terminus-sidebar-note-tag", text: "not open" }), "Its tab is closed. It's still in the group, so Claude still knows it.");
@@ -478,7 +689,13 @@ export class TerminusSidebarView extends ItemView {
         );
       }
       m.addItem((item) => item.setTitle("Remove from Terminus group").setIcon("x").onClick(remove));
-      if (tab) m.addItem((item) => item.setTitle("Close tab (the note stays in the group)").setIcon("panel-top-close").onClick(() => tab.detach()));
+      m.addItem((item) =>
+        item
+          .setTitle("Tell Claude to ignore it")
+          .setIcon("ban")
+          .onClick(() => this.plugin.groupStore.ignore(group.id, [path]))
+      );
+      if (tab) m.addItem((item) => item.setTitle("Close tab (the file stays in the group)").setIcon("panel-top-close").onClick(() => tab.detach()));
       m.showAtMouseEvent(evt);
     };
     makeActivatable(row, open, menu);
@@ -806,10 +1023,12 @@ export class TerminusSidebarView extends ItemView {
     card.addEventListener("drop", (evt) => {
       card.removeClass("is-note-drop-target");
       if (evt.dataTransfer?.types.includes(DRAG_TYPE)) return;
-      const files = draggedVaultFiles(this.app, evt);
-      if (files.length === 0) return;
+      const entries = draggedVaultItems(this.app, evt)
+        .map(itemEntry)
+        .filter((entry): entry is string => entry !== null);
+      if (entries.length === 0) return;
       evt.preventDefault();
-      this.plugin.groupStore.addNotes(groupId, files.map((f) => f.path));
+      this.plugin.groupStore.addNotes(groupId, entries);
     });
   }
 
@@ -866,7 +1085,7 @@ export class TerminusSidebarView extends ItemView {
       if (file?.extension === "md") {
         m.addItem((item) =>
           item
-            .setTitle("Make this the group's note")
+            .setTitle("Make this the main note")
             .setIcon("file-text")
             .onClick(() => void linkNote(this.plugin, group.id, file))
         );

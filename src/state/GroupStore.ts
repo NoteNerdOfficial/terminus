@@ -25,6 +25,10 @@ export interface TerminalGroup {
    *  about them. A note stays here when its tab closes; only removing it
    *  from the group takes it out. */
   notes: string[];
+  /** Files the user asked the group's Claude sessions to ignore, as vault
+   *  paths in the order they were added: each session is told to leave
+   *  them out of the work. Never also one of `notes`. */
+  ignored: string[];
   /** Folded in the sidebar: only its row shows. */
   collapsed: boolean;
   /** When the user put it away as done (Settle), or null. A settled group
@@ -77,7 +81,7 @@ export function resolveGroupsData(saved: unknown): GroupsData {
     : [];
   const ids = new Set(groups.map((g) => g.id));
   return {
-    groups: groups.map((g) => ({
+    groups: groups.map((g) => withFiles({
       ...g,
       // Groups from before automatic naming: "Group 3" was a placeholder,
       // anything else was typed.
@@ -85,6 +89,7 @@ export function resolveGroupsData(saved: unknown): GroupsData {
       folder: typeof g.folder === "string" ? g.folder : null,
       note: typeof g.note === "string" ? g.note : null,
       notes: resolveNotes(g.notes, typeof g.note === "string" ? g.note : null),
+      ignored: resolveNotes(g.ignored, null),
       collapsed: g.collapsed === true,
       settledAt: typeof g.settledAt === "number" ? g.settledAt : null,
       snoozedUntil: typeof g.snoozedUntil === "number" ? g.snoozedUntil : null,
@@ -96,6 +101,11 @@ export function resolveGroupsData(saved: unknown): GroupsData {
     tabGroups: isStringRecord(s.tabGroups) ? s.tabGroups : {},
     nextNumber: typeof s.nextNumber === "number" && s.nextNumber >= 1 ? s.nextNumber : groups.length + 1,
   };
+}
+
+/** A file the user asked Claude to ignore is never also one to use. */
+function withFiles(group: TerminalGroup): TerminalGroup {
+  return { ...group, ignored: group.ignored.filter((p) => !group.notes.includes(p)) };
 }
 
 /** A group's notes from saved data: strings only, each once, with the main
@@ -169,6 +179,7 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
       folder: null,
       note: null,
       notes: [],
+      ignored: [],
       collapsed: false,
       settledAt: null,
       snoozedUntil: null,
@@ -298,6 +309,7 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
     if (!group || group.note === path) return;
     group.note = path;
     group.notes = withMainFirst(group.notes, path);
+    if (path !== null) group.ignored = group.ignored.filter((p) => p !== path);
     this.changed();
   }
 
@@ -318,6 +330,8 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
     const added = [...new Set(paths)].filter((p) => p.length > 0 && !group.notes.includes(p));
     if (added.length === 0) return [];
     group.notes = [...group.notes, ...added];
+    // Adding a file is asking Claude to use it.
+    group.ignored = group.ignored.filter((p) => !added.includes(p));
     this.changed();
     return added;
   }
@@ -329,6 +343,34 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
     if (!group || !group.notes.includes(path)) return false;
     group.notes = group.notes.filter((p) => p !== path);
     if (group.note === path) group.note = null;
+    this.changed();
+    return true;
+  }
+
+  ignoredOf(id: string | null | undefined): readonly string[] {
+    return this.get(id)?.ignored ?? [];
+  }
+
+  /** Has the group's sessions ignore files, taking them out of its files
+   *  (and unlinking the main note if it's one). Returns the paths actually
+   *  added. */
+  ignore(id: string, paths: readonly string[]): string[] {
+    const group = this.get(id);
+    if (!group) return [];
+    const added = [...new Set(paths)].filter((p) => p.length > 0 && !group.ignored.includes(p));
+    if (added.length === 0) return [];
+    group.ignored = [...group.ignored, ...added];
+    group.notes = group.notes.filter((p) => !added.includes(p));
+    if (group.note !== null && added.includes(group.note)) group.note = null;
+    this.changed();
+    return added;
+  }
+
+  /** Stops ignoring a file. It doesn't become one of the group's files. */
+  unignore(id: string, path: string): boolean {
+    const group = this.get(id);
+    if (!group || !group.ignored.includes(path)) return false;
+    group.ignored = group.ignored.filter((p) => p !== path);
     this.changed();
     return true;
   }
@@ -351,6 +393,14 @@ export class GroupStore extends TypedEmitter<GroupStoreEvents> {
         if (next !== null && !notes.includes(next)) notes.push(next);
       }
       group.notes = withMainFirst(notes, group.note);
+      const ignored: string[] = [];
+      for (const path of group.ignored) {
+        const moved = movedPath(path, oldPath, newPath);
+        if (moved !== undefined) changed = true;
+        const next = moved === undefined ? path : moved;
+        if (next !== null && !ignored.includes(next)) ignored.push(next);
+      }
+      group.ignored = ignored;
     }
     if (changed) this.changed();
   }

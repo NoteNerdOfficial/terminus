@@ -155,6 +155,15 @@ export interface ReadToolHookPayload extends SessionHookPayloadBase {
   agent_id?: string;
 }
 
+/** The Read tool about to run: refused when its file is one the user asked
+ *  the session's Terminus group to ignore. */
+export interface ReadToolPreHookPayload extends SessionHookPayloadBase {
+  hook_event_name: "PreToolUse";
+  tool_name: "Read";
+  tool_input: { file_path: string };
+  agent_id?: string;
+}
+
 export interface SubagentStartHookPayload extends SessionHookPayloadBase {
   hook_event_name: "SubagentStart";
   agent_id: string;
@@ -191,6 +200,7 @@ export type SessionEventHookPayload =
   | UserPromptSubmitHookPayload
   | AgentToolHookPayload
   | ReadToolHookPayload
+  | ReadToolPreHookPayload
   | SubagentStartHookPayload
   | SubagentStopHookPayload
   | StopFailureHookPayload;

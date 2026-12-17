@@ -78,8 +78,9 @@ export class ExplorerNoteDots {
     const colours = multiAgent ? this.noteColours() : new Map<string, string[]>();
     const opened = multiAgent ? this.openedRing() : null;
     for (const explorer of this.explorerEls()) {
-      explorer.querySelectorAll<HTMLElement>(".nav-file-title[data-path]").forEach((row) => {
-        const path = row.dataset.path ?? "";
+      explorer.querySelectorAll<HTMLElement>(".nav-file-title[data-path], .nav-folder-title[data-path]").forEach((row) => {
+        // A folder in a group is kept as its path and a "/" (see groupEntries.ts).
+        const path = (row.dataset.path ?? "") + (row.hasClass("nav-folder-title") ? "/" : "");
         const found = colours.get(path);
         if (found) decorate(row, found);
         else if (row.hasClass(NOTE_CLASS)) undecorate(row);

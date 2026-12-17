@@ -1,5 +1,5 @@
 import { setIcon, setTooltip } from "obsidian";
-import { offerText } from "./noteOffer";
+import { addedText, offerText } from "./noteOffer";
 
 /** How long the offer stays without an answer; hovering it pauses this. */
 const OFFER_MS = 8000;
@@ -31,7 +31,9 @@ export class NoteOfferChip {
   constructor(
     private readonly container: HTMLElement,
     private readonly opts: {
-      onAdd: (paths: string[]) => void;
+      /** Adds the files, resolving to the name of the group they went into
+       *  (a new one when the terminal was in none), or null if it failed. */
+      onAdd: (paths: string[]) => Promise<string | null>;
       /** Gives the keyboard back to the terminal after a click. */
       refocus: () => void;
     }
@@ -42,16 +44,18 @@ export class NoteOfferChip {
     return this.notes.map((note) => note.path);
   }
 
-  show(notes: readonly OfferedNote[], groupName: string, groupColor: string): void {
+  /** `groupName` null: the terminal is in no group, and taking the offer
+   *  starts one. */
+  show(notes: readonly OfferedNote[], groupName: string | null, groupColor: string | null): void {
     this.notes = [...this.notes, ...notes];
     const el = this.ensureEl();
     el.empty();
     el.removeClass("is-done");
-    el.setCssProps({ "--terminus-offer-color": groupColor });
+    el.setCssProps({ "--terminus-offer-color": groupColor ?? "var(--interactive-accent)" });
     el.createSpan({ cls: "terminus-note-offer-dot" });
     el.createSpan({ cls: "terminus-note-offer-text", text: offerText(this.notes.map((note) => note.name), groupName) });
     setTooltip(el, this.notes.map((note) => note.path).join("\n"), { placement: "top" });
-    const add = el.createEl("button", { cls: "terminus-note-offer-add mod-cta", text: "Add" });
+    const add = el.createEl("button", { cls: "terminus-note-offer-add mod-cta", text: groupName === null ? "Start group" : "Add" });
     const close = el.createEl("button", { cls: "terminus-note-offer-close clickable-icon", attr: { "aria-label": "Not now" } });
     setIcon(close, "x");
     // Clicks only: no focus, no keyboard path, so typing goes on reaching
@@ -62,9 +66,9 @@ export class NoteOfferChip {
     }
     add.addEventListener("click", () => {
       const paths = this.showing;
-      this.opts.onAdd(paths);
-      this.done(groupName);
       this.opts.refocus();
+      const names = this.notes.map((note) => note.name);
+      void this.opts.onAdd(paths).then((name) => (name === null ? this.hide() : this.done(name, names)));
     });
     close.addEventListener("click", () => {
       this.hide();
@@ -86,14 +90,13 @@ export class NoteOfferChip {
     this.el = null;
   }
 
-  private done(groupName: string): void {
+  private done(groupName: string, names: readonly string[]): void {
     const el = this.ensureEl();
-    const count = this.notes.length;
     this.notes = [];
     el.empty();
     el.addClass("is-done");
     setIcon(el.createSpan({ cls: "terminus-note-offer-check" }), "check");
-    el.createSpan({ cls: "terminus-note-offer-text", text: `Added ${count === 1 ? "" : `${count} notes `}to “${groupName}”` });
+    el.createSpan({ cls: "terminus-note-offer-text", text: addedText(names, groupName) });
     this.startTimer(DONE_MS);
   }
 

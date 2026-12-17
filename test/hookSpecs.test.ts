@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
 import { hookSettingsFile, terminusHooks, type BridgePaths } from "../src/hooks/hookSpecs";
+import { ensureHook, removeHook } from "../src/hooks/hookEntries";
 
 const paths: BridgePaths = {
   hookBridge: "/vault/.obsidian/plugins/terminus/resources/hook-bridge.sh",
@@ -28,11 +29,13 @@ describe("the --settings hooks file", () => {
     assert.deepStrictEqual(classic.hooks.PreToolUse?.map((e) => e.matcher), ["Edit|Write|NotebookEdit", "Bash"]);
 
     const multi = hookSettingsFile(terminusHooks(paths, { experience: "multi-agent", trackSubagents: false }));
+    // The Read tool before it runs, to refuse a file the group ignores: Multi-agent only.
+    assert.deepStrictEqual(multi.hooks.PreToolUse?.map((e) => e.matcher), ["Edit|Write|NotebookEdit", "Bash", "Read"]);
     assert.deepStrictEqual(events(multi), ["Notification", "PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"]);
 
     const tracked = hookSettingsFile(terminusHooks(paths, { experience: "multi-agent", trackSubagents: true }));
     assert.ok(tracked.hooks.SubagentStart && tracked.hooks.SubagentStop);
-    assert.deepStrictEqual(tracked.hooks.PreToolUse?.map((e) => e.matcher), ["Edit|Write|NotebookEdit", "Bash", "Agent|Task"]);
+    assert.deepStrictEqual(tracked.hooks.PreToolUse?.map((e) => e.matcher), ["Edit|Write|NotebookEdit", "Bash", "Agent|Task", "Read"]);
     // Which files Claude read, for a group's "Claude also opened": Multi-agent only.
     assert.deepStrictEqual(multi.hooks.PostToolUse?.map((e) => e.matcher), ["Bash", "Read"]);
     assert.deepStrictEqual(classic.hooks.PostToolUse?.map((e) => e.matcher), ["Bash"]);
@@ -47,6 +50,35 @@ describe("the --settings hooks file", () => {
   it("lists an unwanted hook for removal from the vault's file rather than dropping it", () => {
     const specs = terminusHooks(paths, { experience: "classic", trackSubagents: false });
     const unwanted = specs.filter((s) => !s.wanted).map((s) => s.event);
-    assert.deepStrictEqual(unwanted.sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "StopFailure", "SubagentStart", "SubagentStop"]);
+    assert.deepStrictEqual(unwanted.sort(), ["PostToolUse", "PreToolUse", "PreToolUse", "SessionEnd", "StopFailure", "SubagentStart", "SubagentStop"]);
+  });
+});
+
+describe("our entries in the vault's settings file", () => {
+  const session = paths.sessionEvent;
+  const agent = { matcher: "Agent|Task", command: session, timeout: 5, distinctMatcher: true };
+  const read = { matcher: "Read", command: session, timeout: 5, distinctMatcher: true };
+
+  it("adds both session-event entries under PreToolUse, told apart by matcher", () => {
+    const hooks: Parameters<typeof ensureHook>[0] = {};
+    ensureHook(hooks, "PreToolUse", agent);
+    ensureHook(hooks, "PreToolUse", read);
+    assert.deepStrictEqual(hooks.PreToolUse?.map((e) => e.matcher), ["Agent|Task", "Read"]);
+  });
+
+  it("removing one (subagent tracking off) leaves the other", () => {
+    const hooks: Parameters<typeof ensureHook>[0] = {};
+    ensureHook(hooks, "PreToolUse", agent);
+    ensureHook(hooks, "PreToolUse", read);
+    assert.strictEqual(removeHook(hooks, "PreToolUse", agent), true);
+    assert.deepStrictEqual(hooks.PreToolUse?.map((e) => e.matcher), ["Read"]);
+    assert.strictEqual(removeHook(hooks, "PreToolUse", agent), false);
+  });
+
+  it("still removes a single entry by its command alone", () => {
+    const hooks: Parameters<typeof ensureHook>[0] = {};
+    ensureHook(hooks, "SessionEnd", { command: session, timeout: 5 });
+    assert.strictEqual(removeHook(hooks, "SessionEnd", { command: session }), true);
+    assert.strictEqual(hooks.SessionEnd, undefined);
   });
 });

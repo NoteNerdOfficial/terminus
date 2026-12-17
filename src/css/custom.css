@@ -1872,9 +1872,11 @@
   box-shadow: 0 2px 8px rgba(var(--color-orange-rgb, 232, 135, 30), 0.12);
 }
 
-/* The card's border marks the showing group, so its row needn't. */
+/* The card's border marks the showing group, so its row needn't. The
+   card's own surface rather than transparent: the row is pinned over the
+   card's rows as they scroll (below). */
 .terminus-sidebar-group-card .terminus-sidebar-group-row.is-active:not(:hover) {
-  background-color: transparent;
+  background-color: var(--background-primary);
 }
 
 /* The card's body: the terminals, on the theme's alternate surface below a
@@ -1927,6 +1929,42 @@
 
 .terminus-sidebar-group-row {
   padding-left: 2px;
+}
+
+/* A group's row stays at the top of the pane while its card scrolls under
+   it, as the Agent inbox's card tops do; it lets go when the card ends. The
+   card's own background, so rows passing under don't show through. */
+.terminus-sidebar-group-card > .terminus-sidebar-group-row {
+  position: sticky;
+  top: var(--terminus-stick-top, 0);
+  z-index: 2;
+  background-color: var(--background-primary);
+}
+
+/* Hover's colour is see-through, so it's laid over the card's surface. */
+.terminus-sidebar-group-card > .terminus-sidebar-group-row:hover {
+  background-color: var(--background-primary);
+  background-image: linear-gradient(
+    var(--nav-item-background-hover, var(--background-modifier-hover)),
+    var(--nav-item-background-hover, var(--background-modifier-hover))
+  );
+}
+
+.terminus-sidebar-group-card > .terminus-sidebar-group-row.is-active:hover {
+  background-image: linear-gradient(
+    var(--nav-item-background-active, var(--background-modifier-active-hover)),
+    var(--nav-item-background-active, var(--background-modifier-active-hover))
+  );
+}
+
+/* Pinned: a rule under it, and the card's padding either side covered so
+   rows passing under don't peek out at the edges. */
+.terminus-sidebar-group-card > .terminus-sidebar-group-row.is-stuck {
+  border-radius: 0;
+  box-shadow:
+    0 1px 0 var(--background-modifier-border),
+    -4px 0 0 var(--background-primary),
+    4px 0 0 var(--background-primary);
 }
 
 .terminus-sidebar-group-row.is-ungrouped {
@@ -2107,27 +2145,6 @@
   color: var(--text-normal);
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.terminus-sidebar-note-status {
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  line-height: 16px;
-  color: var(--text-muted);
-  background-color: var(--background-modifier-hover);
-}
-
-.terminus-sidebar-note-status.is-active {
-  color: var(--tm-working);
-}
-
-.terminus-sidebar-note-status.is-review {
-  color: var(--tm-attention);
-}
-
-.terminus-sidebar-note-status.is-done {
-  color: var(--tm-ok);
 }
 
 /* Terminals sit indented under their group, their colour stroke under the
@@ -6004,6 +6021,49 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   border-top: 1px solid var(--background-modifier-border);
 }
 
+.terminus-sidebar-notes-heading.is-foldable {
+  cursor: var(--cursor);
+}
+
+.terminus-sidebar-notes-heading.is-foldable:hover {
+  color: var(--text-normal);
+}
+
+.terminus-sidebar-fold-icon {
+  display: inline-flex;
+  align-self: center;
+  margin-inline-start: -4px;
+}
+
+.terminus-sidebar-fold-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.terminus-sidebar-notes-count {
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+/* Reads Terminus refused under an ignored entry: a quiet number. */
+.terminus-sidebar-refused {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.terminus-sidebar-refused-icon {
+  display: inline-flex;
+}
+
+.terminus-sidebar-refused-icon svg {
+  width: 11px;
+  height: 11px;
+}
+
 .terminus-sidebar-notes-heading {
   display: flex;
   align-items: baseline;
@@ -6072,6 +6132,20 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
   color: var(--text-muted);
 }
 
+/* Ignored: quieter still, at the foot of the card. */
+.terminus-sidebar-ignored {
+  border-top-style: dashed;
+}
+
+.terminus-sidebar-ignored-row .terminus-sidebar-terminal-name,
+.terminus-sidebar-ignored-row .terminus-sidebar-tab-icon {
+  color: var(--text-faint);
+}
+
+.terminus-sidebar-ignored-row.is-removing .terminus-sidebar-terminal-name {
+  text-decoration: line-through;
+}
+
 .terminus-sidebar-note-tag.is-edited {
   border-color: rgba(var(--color-orange-rgb), 0.5);
   color: var(--color-orange);
@@ -6103,8 +6177,9 @@ body:not(.is-phone) .workspace-split.mod-root .workspace-split:has(.workspace-ta
 }
 
 /* The file explorer: a dot in the group's colour after each of a group's
-   notes; further groups' dots sit to its left (ExplorerNoteDots). */
-.nav-file-title.terminus-group-note::after {
+   files and folders; further groups' dots sit to its left (ExplorerNoteDots). */
+.nav-file-title.terminus-group-note::after,
+.nav-folder-title.terminus-group-note::after {
   content: "";
   flex: none;
   align-self: center;

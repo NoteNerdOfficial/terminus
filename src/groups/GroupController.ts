@@ -1,4 +1,4 @@
-import { setIcon, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
+import { setIcon, TAbstractFile, TFile, TFolder, WorkspaceLeaf } from "obsidian";
 import { TERMINUS_VIEW_TYPE, TerminalView } from "../views/TerminalView";
 import { DIFF_SPLIT_VIEW_TYPE } from "../views/DiffSplitView";
 import { isOpenGroup, type TerminalGroup } from "../state/GroupStore";
@@ -7,7 +7,8 @@ import { TabVisibility } from "./TabVisibility";
 import { GroupSuggestModal } from "./GroupSuggestModal";
 import { TerminalSwitcherModal } from "./TerminalSwitcherModal";
 import { forkCommand } from "./forkSession";
-import { addFilesMenuItems, addNoteMenuItems, moveTabCommand } from "./groupMenus";
+import { addFilesMenuItems, addFolderMenuItems, addNoteMenuItems, moveTabCommand } from "./groupMenus";
+import { closestEntry, covers, isIgnored } from "./groupEntries";
 import { noteFile, noteStatus, startClaudeOnNote } from "./groupNotes";
 import { leafForPlacement, type OpenPlacement } from "../util/leafPlacement";
 import { isTerminusView, notesShownInGroups, tabsShowingNote, type GroupTab } from "./groupTabNotes";
@@ -75,15 +76,16 @@ export class GroupController {
     // move items, in one section.
     plugin.registerEvent(
       workspace.on("file-menu", (menu, file, source, leaf) => {
-        if (!this.multiAgent || !(file instanceof TFile)) return;
-        addNoteMenuItems(menu, plugin, file, source === "tab-header" ? leaf : undefined);
+        if (!this.multiAgent) return;
+        if (file instanceof TFile) addNoteMenuItems(menu, plugin, file, source === "tab-header" ? leaf : undefined);
+        else if (file instanceof TFolder) addFolderMenuItems(menu, plugin, file);
       })
     );
     // Several files selected in the file explorer.
     plugin.registerEvent(
       workspace.on("files-menu", (menu, files) => {
         if (!this.multiAgent) return;
-        addFilesMenuItems(menu, plugin, files.filter((f): f is TFile => f instanceof TFile));
+        addFilesMenuItems(menu, plugin, files.filter((f): f is TFile | TFolder => f instanceof TFile || f instanceof TFolder));
       })
     );
     // Linked notes follow renames; a deleted note unlinks; a status change
@@ -276,7 +278,14 @@ export class GroupController {
     if (!this.multiAgent) return;
     const { vault } = this.plugin.app;
     const shown = notesShownInGroups(this.groupTabs(), (path) => vault.getAbstractFileByPath(path) instanceof TFile);
-    for (const [groupId, paths] of shown) this.store.addNotes(groupId, paths);
+    // A file the user asked Claude to ignore stays ignored when it's only
+    // looked at in one of the group's tabs, and one in a folder the group
+    // has is in it already.
+    for (const [groupId, paths] of shown) {
+      const files = this.store.notesOf(groupId);
+      const ignored = this.store.ignoredOf(groupId);
+      this.store.addNotes(groupId, paths.filter((path) => !covers(files, path) && !isIgnored(path, files, ignored)));
+    }
   }
 
   /** Takes a note out of a group. Its tabs in that group stay open but
@@ -320,7 +329,25 @@ export class GroupController {
    *  edited that aren't its notes, most recent first (see claudeOpened). */
   claudeOpened(groupId: string): OpenedFile[] {
     const lists = this.terminalsIn(groupId).map((view) => view.claudeOpenedFiles);
-    return openedInGroup(lists, this.store.notesOf(groupId), new Set());
+    // An ignored file is listed under Ignored instead.
+    const files = this.store.notesOf(groupId);
+    const ignored = this.store.ignoredOf(groupId);
+    return openedInGroup(lists, files, (path) => isIgnored(path, files, ignored));
+  }
+
+  /** For each of the group's ignored entries: whether a running session
+   *  has it in its conversation already (it read or edited it, or a file in
+   *  it, before it was ignored), and how many reads of it were refused. */
+  ignoredActivity(groupId: string): Map<string, { alreadyRead: boolean; refused: number }> {
+    const views = this.terminalsIn(groupId);
+    const activity = new Map<string, { alreadyRead: boolean; refused: number }>();
+    for (const entry of this.store.ignoredOf(groupId)) {
+      activity.set(entry, {
+        alreadyRead: views.some((view) => view.openedPaths.some((path) => closestEntry([entry], path) !== null)),
+        refused: views.reduce((sum, view) => sum + view.refusedReadsOf(entry), 0),
+      });
+    }
+    return activity;
   }
 
   /** "×" on one: hidden in each of the group's sessions until it starts over. */
@@ -341,6 +368,16 @@ export class GroupController {
       .map((view) => view.notesToldToClaude)
       .filter((list): list is readonly string[] => list !== null);
     return pendingNoteChanges(this.store.notesOf(groupId), told);
+  }
+
+  /** Likewise for the files the group's sessions are to ignore: "ignoring"
+   *  while one hasn't been told, and a file let back in is listed until
+   *  every session has heard. */
+  pendingIgnored(groupId: string): { adding: string[]; removing: string[] } {
+    const told = this.terminalsIn(groupId)
+      .map((view) => view.ignoredToldToClaude)
+      .filter((list): list is readonly string[] => list !== null);
+    return pendingNoteChanges(this.store.ignoredOf(groupId), told);
   }
 
   /** Selects the group a tab belongs to, if it's another one. */

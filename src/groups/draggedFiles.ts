@@ -1,4 +1,5 @@
-import { App, TFile } from "obsidian";
+import { App, TAbstractFile, TFile, TFolder } from "obsidian";
+import { folderEntry } from "./groupEntries";
 
 /** Obsidian's drag state, while a file, several files or a tab is being
  *  dragged from the file explorer or a tab header. Not in the public
@@ -26,7 +27,27 @@ export function parseObsidianFileUri(text: string): string | null {
  *  dragover, when the drag's data can't be read yet. */
 export function isVaultFileDrag(app: App): boolean {
   const type = (app as App & DragManagerInternals).dragManager?.draggable?.type;
-  return type === "file" || type === "files";
+  return type === "file" || type === "files" || type === "folder";
+}
+
+/** A dragged file's or folder's entry in a group's lists (see
+ *  groupEntries.ts); null for the vault root. */
+export function itemEntry(item: TAbstractFile): string | null {
+  return item instanceof TFolder ? folderEntry(item.path) : item.path;
+}
+
+/**
+ * The vault files and folders a drop carries: a folder dragged from the file
+ * explorer, or a multi-selection holding some, as well as everything
+ * draggedVaultFiles finds.
+ */
+export function draggedVaultItems(app: App, evt: DragEvent): TAbstractFile[] {
+  const draggable = (app as App & DragManagerInternals).dragManager?.draggable;
+  if (draggable?.type === "folder" && draggable.file instanceof TFolder) return [draggable.file];
+  if (draggable?.type === "files" && Array.isArray(draggable.files)) {
+    return draggable.files.filter((f): f is TAbstractFile => f instanceof TFile || f instanceof TFolder);
+  }
+  return draggedVaultFiles(app, evt);
 }
 
 /**

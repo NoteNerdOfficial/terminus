@@ -664,7 +664,7 @@ export default class TerminusPlugin extends Plugin {
     const withNotes = this.groupStore.list().filter((group) => group.notes.length > 0).length;
     if (withNotes === 0) return;
     new Notice(
-      `Terminus: Claude sessions in a Terminus group are now told the group's notes. ${withNotes === 1 ? "Your group has" : `${withNotes} of your groups have`} some, listed in the Terminus sidebar. Remove a note from a group to stop, or turn this off in Settings → Terminus.`,
+      `Terminus: Claude sessions in a Terminus group are now told the group's files. ${withNotes === 1 ? "Your group has" : `${withNotes} of your groups have`} some, listed in the Terminus sidebar. Remove a file from a group to stop, or turn this off in Settings → Terminus.`,
       15000
     );
   }

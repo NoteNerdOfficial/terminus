@@ -56,10 +56,11 @@ import { isSessionId, resumeCommand } from "../groups/forkSession";
 import { isOpenGroup } from "../state/GroupStore";
 import { savedDepth } from "../agentApi/policy";
 import { sessionStartContext } from "../agentApi/skill";
-import { draggedVaultFiles, parseObsidianFileUri } from "../groups/draggedFiles";
+import { draggedVaultItems, itemEntry, parseObsidianFileUri } from "../groups/draggedFiles";
+import { closestEntry, entryName } from "../groups/groupEntries";
 import { NoteOfferChip } from "../groups/NoteOfferChip";
 import { notesToOffer } from "../groups/noteOffer";
-import { composeNotesContext, composeNotesDelta, joinContext, notePathDisplay } from "../groups/groupNotesContext";
+import { composeIgnoredContext, composeIgnoredDelta, composeNotesContext, ignoredReadDenial, composeNotesDelta, joinContext, notePathDisplay } from "../groups/groupNotesContext";
 import { recordOpened, type OpenedFile, type OpenedKind } from "../groups/claudeOpened";
 import { HOOK_SETTINGS_FILE } from "../hooks/hookSpecs";
 import { titleFromBranch, titleFromClaude, titleFromCommand, titleFromPrompt } from "../groups/groupNaming";
@@ -242,6 +243,8 @@ export class TerminalView extends ItemView {
    *  already running when Terminus loaded gets the whole list with its next
    *  message. Not saved: a resumed session starts again with SessionStart. */
   private toldNotes: string[] | null = null;
+  /** Likewise for the files it was asked to ignore. */
+  private toldIgnored: string[] | null = null;
   /** Vault files this terminal's Claude session read or edited, and the
    *  ones the user hid from the group's "Claude also opened" (see
    *  groups/claudeOpened.ts). Both start over with the session. */
@@ -249,6 +252,9 @@ export class TerminalView extends ItemView {
   private readonly openedHidden = new Set<string>();
   /** Notes already offered for the group in this session (see offerNotes). */
   private readonly offeredNotes = new Set<string>();
+  /** Reads the Read hook refused this session, by the ignored entry (a
+   *  file, or a folder) that refused them. */
+  private readonly refusedReads = new Map<string, number>();
   private noteOffer: NoteOfferChip | null = null;
   /** Set by setState when this view is a restored terminal whose saved
    *  session should be resumed once its shell is ready. */
@@ -466,7 +472,7 @@ export class TerminalView extends ItemView {
       getInsertFormat: () => this.plugin.settings.wikiLinkInsertFormat,
       onInsert: (text, file) => {
         this.pty?.write(text);
-        this.offerNotes([file]);
+        this.offerNotes([file.path]);
       },
       onPassthrough: (text) => this.pty?.write(text),
     });
@@ -856,15 +862,28 @@ export class TerminalView extends ItemView {
    *  helper terminal, which has its own task. A terminal in no group knows
    *  no notes, so moving one out of its group tells Claude they're gone. */
   private groupNotesForClaude(): readonly string[] | null {
+    return this.toldAnything() ? this.plugin.groupStore.notesOf(this.groupIdValue) : null;
+  }
+
+  /** The files this session should ignore, on the same terms. */
+  private groupIgnoredForClaude(): readonly string[] | null {
+    return this.toldAnything() ? this.plugin.groupStore.ignoredOf(this.groupIdValue) : null;
+  }
+
+  private toldAnything(): boolean {
     const { plugin } = this;
-    if (plugin.experience !== "multi-agent" || !plugin.settings.multiAgent.tellClaudeGroupNotes || this.agentDepth > 0) return null;
-    return plugin.groupStore.notesOf(this.groupIdValue);
+    return plugin.experience === "multi-agent" && plugin.settings.multiAgent.tellClaudeGroupNotes && this.agentDepth === 0;
   }
 
   /** What this terminal's Claude session was last told about its group's
    *  notes, or null when it hasn't been told anything. */
   get notesToldToClaude(): readonly string[] | null {
     return this.toldNotes;
+  }
+
+  /** Likewise for the files it was asked to ignore. */
+  get ignoredToldToClaude(): readonly string[] | null {
+    return this.toldIgnored;
   }
 
   /** Records what the session now knows and has the sidebar redraw its
@@ -874,27 +893,41 @@ export class TerminalView extends ItemView {
     const before = this.toldNotes;
     this.toldNotes = notes ? [...notes] : null;
     // Most prompts change nothing (and in Classic it's always null): no redraw then.
-    const same = before === null || notes === null ? before === notes : before.length === notes.length && before.every((path, i) => path === notes[i]);
-    if (!same) this.plugin.refreshTerminusViews();
+    if (!sameList(before, notes)) this.plugin.refreshTerminusViews();
   }
 
-  /** SessionStart: the whole list, which the session now knows. */
+  private setToldIgnored(ignored: readonly string[] | null): void {
+    const before = this.toldIgnored;
+    this.toldIgnored = ignored ? [...ignored] : null;
+    if (!sameList(before, ignored)) this.plugin.refreshTerminusViews();
+  }
+
+  /** SessionStart: the whole lists, which the session now knows. */
   private groupNotesAtStart(cwd: string): string | null {
     const current = this.groupNotesForClaude();
+    const ignored = this.groupIgnoredForClaude();
     this.setToldNotes(current);
-    return current ? composeNotesContext(current, notePathDisplay(this.plugin.getVaultBasePath(), cwd)) : null;
+    this.setToldIgnored(ignored);
+    const display = notePathDisplay(this.plugin.getVaultBasePath(), cwd);
+    return joinContext(current && composeNotesContext(current, display), ignored && composeIgnoredContext(ignored, display));
   }
 
   /** UserPromptSubmit: what changed since the session was last told, or the
-   *  whole list if it never was (it was running before Terminus loaded, or
+   *  whole lists if it never was (it was running before Terminus loaded, or
    *  the setting was off). */
   private groupNotesUpdate(cwd: string): string | null {
     const current = this.groupNotesForClaude();
+    const ignored = this.groupIgnoredForClaude();
     const told = this.toldNotes;
+    const toldIgnored = this.toldIgnored;
     this.setToldNotes(current);
-    if (!current) return null;
+    this.setToldIgnored(ignored);
+    if (!current || !ignored) return null;
     const display = notePathDisplay(this.plugin.getVaultBasePath(), cwd);
-    return told === null ? composeNotesContext(current, display) : composeNotesDelta(told, current, display);
+    return joinContext(
+      told === null ? composeNotesContext(current, display) : composeNotesDelta(told, current, display),
+      toldIgnored === null ? composeIgnoredContext(ignored, display) : composeIgnoredDelta(toldIgnored, ignored, display)
+    );
   }
 
   /** Notes this terminal's session opened itself (a link Claude printed, the
@@ -910,40 +943,39 @@ export class TerminalView extends ItemView {
   }
 
   /**
-   * Notes the user just handed this terminal's Claude session (dropped on
-   * it, or picked with `[[`): offers to add the ones that aren't group
-   * notes to its Terminus group. Only while Claude is running here, in a
-   * group, in Multi-agent; a note is offered once per session.
+   * Files the user just handed this terminal's Claude session (dropped on
+   * it, or picked with `[[`): offers to add the ones that aren't in its
+   * Terminus group yet, or, for a terminal in no group, to start one with
+   * them, since a group is how a session is told its files. Only while
+   * Claude is running here, in Multi-agent; a file is offered once per
+   * session.
    */
-  private offerNotes(files: readonly TFile[]): void {
-    const groupId = this.groupIdValue;
-    const group = groupId ? this.plugin.groupStore.get(groupId) : undefined;
-    if (this.plugin.experience !== "multi-agent" || !group || !this.noteOffer) return;
+  private offerNotes(entries: readonly string[]): void {
+    if (this.plugin.experience !== "multi-agent" || !this.noteOffer || this.agentDepth > 0) return;
     if (!this.plugin.agentSessionStore.get(this.token)?.running) return;
-    const paths = notesToOffer(
-      files.map((file) => file.path),
-      group.notes,
-      this.offeredNotes,
-      this.noteOffer.showing
-    );
+    const group = this.groupIdValue ? this.plugin.groupStore.get(this.groupIdValue) : undefined;
+    const paths = notesToOffer(entries, group?.notes ?? [], this.offeredNotes, this.noteOffer.showing);
     if (paths.length === 0) return;
     for (const path of paths) this.offeredNotes.add(path);
-    const byPath = new Map(files.map((file) => [file.path, file]));
     this.noteOffer.show(
-      paths.map((path) => ({ path, name: byPath.get(path)?.basename ?? pathBasename(path) })),
-      group.name,
-      group.color
+      paths.map((path) => ({ path, name: entryName(path) })),
+      group?.name ?? null,
+      group?.color ?? null
     );
   }
 
-  /** "Add" on the offer. This session already has the notes in its prompt,
-   *  so they aren't announced back to it; the group's other sessions hear
-   *  about them with their next message. */
-  private addOfferedNotes(paths: string[]): void {
-    const groupId = this.groupIdValue;
-    if (!groupId) return;
+  /** "Add" on the offer, or "Start group" in a terminal in none. This
+   *  session already has the files in its prompt, so they aren't announced
+   *  back to it; the group's other sessions hear about them with their next
+   *  message. Resolves to the group's name. */
+  private async addOfferedNotes(paths: string[]): Promise<string | null> {
+    let groupId = this.groupIdValue;
+    if (!groupId || !this.plugin.groupStore.get(groupId)) {
+      groupId = (await this.plugin.groups.createGroup([this])).id;
+    }
     this.plugin.groupStore.addNotes(groupId, paths);
     this.markNotesTold(paths);
+    return this.plugin.groupStore.get(groupId)?.name ?? null;
   }
 
   /** What this session read or edited in the vault, less what the user hid. */
@@ -964,12 +996,46 @@ export class TerminalView extends ItemView {
    *  moves the file up the list, so it redraws nothing. */
   private noteOpened(absolutePath: string, kind: OpenedKind): void {
     if (this.plugin.experience !== "multi-agent") return;
-    const relative = pathRelative(this.plugin.getVaultBasePath(), absolutePath);
-    if (relative.startsWith("..") || pathIsAbsolute(relative)) return;
-    if (!(this.app.vault.getAbstractFileByPath(relative) instanceof TFile)) return;
+    const relative = this.vaultPathOf(absolutePath);
+    if (relative === null || !(this.app.vault.getAbstractFileByPath(relative) instanceof TFile)) return;
     const before = this.opened.get(relative);
     recordOpened(this.opened, relative, kind, Date.now());
     if (before?.kind !== this.opened.get(relative)?.kind) this.plugin.groups.claudeOpenedChanged();
+  }
+
+  /** The Read hook: refuses a file the group's sessions are to ignore,
+   *  counting it on the entry that ignores it for the sidebar. Null lets
+   *  the read go ahead. */
+  private refuseIgnoredRead(absolutePath: string, cwd: string): string | null {
+    const ignored = this.groupIgnoredForClaude() ?? [];
+    if (ignored.length === 0) return null;
+    const path = this.vaultPathOf(absolutePath);
+    const files = this.plugin.groupStore.notesOf(this.groupIdValue);
+    const denial = ignoredReadDenial(path, files, ignored, notePathDisplay(this.plugin.getVaultBasePath(), cwd));
+    if (denial !== null && path !== null) {
+      const entry = closestEntry(ignored, path) ?? path;
+      this.refusedReads.set(entry, (this.refusedReads.get(entry) ?? 0) + 1);
+      this.plugin.groups.claudeOpenedChanged();
+    }
+    return denial;
+  }
+
+  /** How many reads under an ignored entry this session had refused. */
+  refusedReadsOf(entry: string): number {
+    return this.refusedReads.get(entry) ?? 0;
+  }
+
+  /** Every vault file this session read or edited, the hidden ones too:
+   *  what's in its conversation. */
+  get openedPaths(): string[] {
+    return [...this.opened.keys()];
+  }
+
+  /** A path a hook reported, as a vault path, or null when it's outside
+   *  the vault. */
+  private vaultPathOf(absolutePath: string): string | null {
+    const relative = pathRelative(this.plugin.getVaultBasePath(), absolutePath);
+    return relative.startsWith("..") || pathIsAbsolute(relative) ? null : relative.split("\\").join("/");
   }
 
   /** SessionStart / SessionEnd / UserPromptSubmit, and the subagent events.
@@ -992,6 +1058,7 @@ export class TerminalView extends ItemView {
         // Nor been handed any notes.
         this.offeredNotes.clear();
         this.noteOffer?.hide();
+        this.refusedReads.clear();
         // The new session hasn't opened anything yet.
         if (this.opened.size > 0 || this.openedHidden.size > 0) {
           this.opened.clear();
@@ -1025,12 +1092,14 @@ export class TerminalView extends ItemView {
         // "adding" or "removing" on its account. A /clear's SessionStart
         // follows at once with the full list.
         this.setToldNotes(null);
+        this.setToldIgnored(null);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);
         break;
       case "PostToolUse":
         this.noteOpened(payload.tool_input.file_path, "read");
         break;
       case "PreToolUse":
+        if (payload.tool_name === "Read") return this.refuseIgnoredRead(payload.tool_input.file_path, payload.cwd);
         if (this.plugin.tracksSubagents) {
           store.agentLaunched(this.token, payload.tool_input.description, payload.tool_input.subagent_type, payload.tool_input.name);
         }
@@ -1281,13 +1350,13 @@ export class TerminalView extends ItemView {
       return;
     }
 
-    // One vault file or several, from the file explorer or a tab: their
+    // Vault files or folders, from the file explorer or a tab: their
     // paths, and the offer to add them to this terminal's group.
-    const vaultFiles = draggedVaultFiles(this.app, evt);
-    if (vaultFiles.length > 0) {
+    const dragged = draggedVaultItems(this.app, evt);
+    if (dragged.length > 0) {
       const base = this.plugin.getVaultBasePath();
-      this.pty?.write(vaultFiles.map((file) => shellQuoteIfNeeded(pathJoin(base, file.path))).join(" "));
-      this.offerNotes(vaultFiles);
+      this.pty?.write(dragged.map((item) => shellQuoteIfNeeded(pathJoin(base, item.path))).join(" "));
+      this.offerNotes(dragged.map(itemEntry).filter((entry): entry is string => entry !== null));
       return;
     }
 
@@ -1960,4 +2029,10 @@ function sessionIdentity(payload: { session_id?: string; transcript_path?: strin
 } {
   if (!payload) return {};
   return { sessionId: payload.session_id, transcriptPath: payload.transcript_path, cwd: payload.cwd };
+}
+
+/** Two told lists, the same paths in the same order (null only equal to null). */
+function sameList(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.length === b.length && a.every((path, i) => path === b[i]);
 }

@@ -17,6 +17,7 @@ import {
   startClaudeOnNotes,
 } from "./groupNotes";
 import { GroupSuggestModal } from "./GroupSuggestModal";
+import { covers, folderEntry } from "./groupEntries";
 import { forkCommand } from "./forkSession";
 import { resolveSnoozePresets, wakeLabel, type SnoozePreset } from "./snoozePresets";
 import { TerminusMenu, type MenuLike } from "../views/TerminusMenu";
@@ -175,35 +176,51 @@ export function addNoteMenuItems(menu: Menu, plugin: TerminusPlugin, file: { pat
         .onClick(() => void startClaudeOnNotes(plugin, [note]))
     );
   }
-  if (groupItems) addGroupNoteItems(menu, plugin, [note]);
+  if (groupItems) addGroupNoteItems(menu, plugin, [note.path]);
   else if (movable && leaf) addMoveItems(menu, plugin, { tab: leaf }, undefined, "obsidian");
 }
 
-/** Several files selected in the file explorer (Obsidian's `files-menu`). */
-export function addFilesMenuItems(menu: Menu, plugin: TerminusPlugin, files: readonly TFile[]): void {
-  if (files.length === 0) return;
+/** Several files or folders selected in the file explorer (Obsidian's
+ *  `files-menu`). Claude is started on the files among them. */
+export function addFilesMenuItems(menu: Menu, plugin: TerminusPlugin, items: readonly (TFile | TFolder)[]): void {
+  const files = items.filter((item): item is TFile => item instanceof TFile);
+  const entries = items.map((item) => (item instanceof TFolder ? folderEntry(item.path) : item.path)).filter((e): e is string => e !== null);
+  const groupItems = plugin.groupStore.list().length > 0 && entries.length > 0;
+  if (files.length === 0 && !groupItems) return;
   menu.addSeparator();
-  menu.addItem((item) =>
-    item
-      .setTitle(`Start Claude on these ${files.length} notes`)
-      .setIcon("square-terminal")
-      .onClick(() => void startClaudeOnNotes(plugin, files))
-  );
-  addGroupNoteItems(menu, plugin, files);
+  if (files.length > 0) {
+    menu.addItem((item) =>
+      item
+        .setTitle(files.length === 1 ? "Start Claude on this file" : `Start Claude on these ${files.length} files`)
+        .setIcon("square-terminal")
+        .onClick(() => void startClaudeOnNotes(plugin, files))
+    );
+  }
+  if (groupItems) addGroupNoteItems(menu, plugin, entries);
+}
+
+/** A folder's Terminus items in Obsidian's file menu: add it to a group (it
+ *  stands for everything in it), take it out, or have a group ignore it. */
+export function addFolderMenuItems(menu: Menu, plugin: TerminusPlugin, folder: TFolder): void {
+  const entry = folderEntry(folder.path);
+  if (!entry || plugin.groupStore.list().length === 0) return;
+  menu.addSeparator();
+  addGroupNoteItems(menu, plugin, [entry]);
 }
 
 /**
  * "Add to Terminus group “<selected group>”", "Add to Terminus group…" (any
  * group) and "Remove from Terminus group “<name>”" for each group the files
- * are in. Adding doesn't open a tab: the notes show in the group's card as
+ * are in; then "Tell Claude in Terminus group “<selected group>” to ignore
+ * it", and "Stop ignoring in …" for each group ignoring them. Adding doesn't open a tab: the notes show in the group's card as
  * "not open".
  */
-function addGroupNoteItems(menu: Menu, plugin: TerminusPlugin, files: readonly TFile[]): void {
+function addGroupNoteItems(menu: Menu, plugin: TerminusPlugin, paths: readonly string[]): void {
   const { groupStore } = plugin;
   const groups = groupStore.list();
   if (groups.length === 0) return;
-  const paths = files.map((f) => f.path);
-  const missingFrom = (group: TerminalGroup) => paths.some((p) => !group.notes.includes(p));
+  // In a folder the group has counts as in the group.
+  const missingFrom = (group: TerminalGroup) => paths.some((p) => !covers(group.notes, p));
   const active = groupStore.get(groupStore.activeGroupId);
   if (active && missingFrom(active)) {
     menu.addItem((item) => {
@@ -234,6 +251,25 @@ function addGroupNoteItems(menu: Menu, plugin: TerminusPlugin, files: readonly T
         .setIcon("folder-output")
         .onClick(() => inIt.forEach((p) => plugin.groups.removeNoteFromGroup(group.id, p)));
     });
+  }
+  // Ignoring: offered for the selected group, undone for any group.
+  if (active && paths.some((p) => !active.ignored.includes(p))) {
+    menu.addItem((item) =>
+      item
+        .setTitle(`Tell Claude in ${groupLabel("obsidian", active)} to ignore ${paths.length === 1 ? "it" : "them"}`)
+        .setIcon("ban")
+        .onClick(() => groupStore.ignore(active.id, [...paths]))
+    );
+  }
+  for (const group of groups) {
+    const ignored = paths.filter((p) => group.ignored.includes(p));
+    if (ignored.length === 0) continue;
+    menu.addItem((item) =>
+      item
+        .setTitle(`Stop ignoring in ${groupLabel("obsidian", group)}`)
+        .setIcon("undo-2")
+        .onClick(() => ignored.forEach((p) => groupStore.unignore(group.id, p)))
+    );
   }
 }
 
@@ -280,7 +316,7 @@ export function showGroupMenu(
     if (linked.length > 0) {
       menu.addItem((item) =>
         item
-          .setTitle(`Add the ${linked.length === 1 ? "note" : `${linked.length} notes`} “${note.basename}” links to`)
+          .setTitle(`Add the ${linked.length === 1 ? "file" : `${linked.length} files`} “${note.basename}” links to`)
           .setIcon("link")
           .onClick(() => plugin.groupStore.addNotes(group.id, linked.map((f) => f.path)))
       );

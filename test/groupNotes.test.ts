@@ -235,7 +235,7 @@ describe("the first prompt when starting Claude on notes", () => {
   });
 
   it("keeps a long selection short", () => {
-    assert.strictEqual(startPrompt(["a.md", "b.md", "c.md", "d.md", "e.md"], true), "Let's work on a, b and 3 more notes.");
+    assert.strictEqual(startPrompt(["a.md", "b.md", "c.md", "d.md", "e.md"], true), "Let's work on a, b and 3 more files.");
   });
 
   it("names the files to read when the notes aren't told to Claude", () => {

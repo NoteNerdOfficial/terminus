@@ -79,6 +79,13 @@ export function addsContext(event: string): boolean {
   return event === "SessionStart" || event === "UserPromptSubmit";
 }
 
+/** Whether the plugin's answer to this event goes back to Claude Code:
+ *  context at SessionStart and UserPromptSubmit, and the Read tool's
+ *  PreToolUse, whose answer is either nothing (go ahead) or a refusal. */
+export function answersHook(payload: SessionEventHookPayload): boolean {
+  return addsContext(payload.hook_event_name) || (payload.hook_event_name === "PreToolUse" && payload.tool_name === "Read");
+}
+
 function isSessionEvent(value: unknown): value is SessionEventHookPayload {
   if (typeof value !== "object" || value === null) return false;
   const v = value as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; agent_id?: unknown };
@@ -86,9 +93,9 @@ function isSessionEvent(value: unknown): value is SessionEventHookPayload {
   if (SESSION_EVENTS.has(v.hook_event_name)) return true;
   // The rest feed subagent attribution, which needs the fields checked here.
   if (SUBAGENT_EVENTS.has(v.hook_event_name)) return typeof v.agent_id === "string";
-  if (v.hook_event_name === "PostToolUse") {
-    return v.tool_name === "Read" && typeof (v.tool_input as { file_path?: unknown } | null)?.file_path === "string";
-  }
+  const readsFile = v.tool_name === "Read" && typeof (v.tool_input as { file_path?: unknown } | null)?.file_path === "string";
+  if (v.hook_event_name === "PostToolUse") return readsFile;
+  if (v.hook_event_name === "PreToolUse" && v.tool_name === "Read") return readsFile;
   return (
     v.hook_event_name === "PreToolUse" &&
     typeof v.tool_name === "string" &&
@@ -217,9 +224,9 @@ export class ReviewServer {
       } else if (isSessionEvent(parsed)) {
         const returned = panel.onSessionEvent(parsed);
         // The bridge prints this body, and Claude Code adds SessionStart's
-        // and UserPromptSubmit's output to the session's context. Nothing
-        // else may put text there.
-        if (addsContext(parsed.hook_event_name) && typeof returned === "string") context = returned;
+        // and UserPromptSubmit's output to the session's context, and reads
+        // a PreToolUse answer as its decision. Nothing else may answer.
+        if (answersHook(parsed) && typeof returned === "string") context = returned;
       }
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end(context ?? "");

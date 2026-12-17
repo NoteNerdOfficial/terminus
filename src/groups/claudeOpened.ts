@@ -8,6 +8,8 @@
  * it over; shown per group, merged over the group's terminals.
  */
 
+import { covers } from "./groupEntries";
+
 export type OpenedKind = "read" | "edited";
 
 export interface OpenedFile {
@@ -29,11 +31,11 @@ export function recordOpened(list: Map<string, OpenedFile>, path: string, kind: 
  * first, leaving out the group's own notes and what the user hid. A file
  * opened by two sessions shows once, as edited if either edited it.
  */
-export function openedInGroup(lists: Iterable<Iterable<OpenedFile>>, notes: readonly string[], hidden: ReadonlySet<string>): OpenedFile[] {
+export function openedInGroup(lists: Iterable<Iterable<OpenedFile>>, notes: readonly string[], hidden: (path: string) => boolean): OpenedFile[] {
   const merged = new Map<string, OpenedFile>();
   for (const list of lists) {
     for (const file of list) {
-      if (notes.includes(file.path) || hidden.has(file.path)) continue;
+      if (covers(notes, file.path) || hidden(file.path)) continue;
       const before = merged.get(file.path);
       if (!before) {
         merged.set(file.path, { ...file });

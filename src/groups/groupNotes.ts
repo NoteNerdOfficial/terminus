@@ -1,4 +1,5 @@
 import { FuzzySuggestModal, Notice, TFile } from "obsidian";
+import { covers } from "./groupEntries";
 import { startPrompt } from "./groupNotesContext";
 import type TerminusPlugin from "../main";
 
@@ -93,11 +94,12 @@ export function startClaudeOnNote(plugin: TerminusPlugin, file: TFile): Promise<
 /** The notes `main` links to that aren't already in the group: what "Add
  *  the notes it links to" adds. Any file type, in link order. */
 export function linkedNotesNotInGroup(plugin: TerminusPlugin, groupId: string, main: TFile): TFile[] {
-  const inGroup = new Set(plugin.groupStore.notesOf(groupId));
+  const files = plugin.groupStore.notesOf(groupId);
+  const ignored = plugin.groupStore.ignoredOf(groupId);
   const links = Object.keys(plugin.app.metadataCache.resolvedLinks[main.path] ?? {});
   return links
     .map((path) => plugin.app.vault.getAbstractFileByPath(path))
-    .filter((f): f is TFile => f instanceof TFile && f.path !== main.path && !inGroup.has(f.path));
+    .filter((f): f is TFile => f instanceof TFile && f.path !== main.path && !covers(files, f.path) && !covers(ignored, f.path));
 }
 
 /** Picks a note to link to a group. */

@@ -6,7 +6,8 @@
 # StopFailure (a turn that ended in an error, the lead's or a subagent's), and,
 # while subagents are tracked, the lead's Agent tool call (PreToolUse),
 # SubagentStart and SubagentStop; and the Read tool's PostToolUse, which
-# says which files Claude read for the group's "Claude also opened". Each payload carries its own
+# says which files Claude read for the group's "Claude also opened", and its
+# PreToolUse, which refuses a file the group ignores. Each payload carries its own
 # hook_event_name, so they share a script and a route (/session-event)
 # rather than one of each. Only installed while the Multi-agent experience
 # is selected (see provisionSettings.ts).
@@ -20,11 +21,14 @@
 #
 # Always exits 0. Prints only what the plugin answers, which is empty for
 # every event but SessionStart and UserPromptSubmit, whose stdout Claude
-# Code adds to Claude's context; a status update has no business putting
-# anything there. At SessionStart the plugin may answer a short note for
-# that context (while agents may delegate on their own) and the Terminus
-# group's notes; at UserPromptSubmit, what changed in those notes since. An
-# unreachable review server just means this one event goes unrecorded.
+# Code adds to Claude's context, and the Read tool's PreToolUse; a status
+# update has no business putting anything there. At SessionStart the plugin
+# may answer a short note for that context (while agents may delegate on
+# their own) and the Terminus group's files and ignored files; at
+# UserPromptSubmit, what changed in those since. To a Read of an ignored
+# file it answers Claude Code's JSON decision refusing it, and to any other
+# read nothing, which lets it go ahead. An unreachable review server just
+# means this one event goes unrecorded, and a read goes ahead.
 set -u
 
 INPUT="$(cat)"

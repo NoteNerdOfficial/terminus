@@ -109,6 +109,20 @@ describe("session-event bridge output", () => {
     assert.equal((received[0] as { tool_input?: { file_path?: string } })?.tool_input?.file_path, "/vault/Notes/a.md");
   });
 
+  // A file the user asked the group to ignore: the plugin's answer is
+  // Claude Code's decision on the read, so it goes back out.
+  it("prints the plugin's answer to the Read tool's PreToolUse", async () => {
+    received.length = 0;
+    const read = { tool_name: "Read", tool_input: { file_path: "/vault/DESIGN.md" } };
+    assert.deepEqual(await bridge("PreToolUse", TOKEN, read), { status: 0, stdout: "NOTE FOR CONTEXT\n" });
+    assert.equal(received.length, 1);
+  });
+
+  it("prints nothing for the Agent tool's PreToolUse", async () => {
+    const agent = { tool_name: "Agent", tool_use_id: "t1", tool_input: { description: "look" } };
+    assert.deepEqual(await bridge("PreToolUse", TOKEN, agent), { status: 0, stdout: "" });
+  });
+
   it("drops another tool's PostToolUse", async () => {
     received.length = 0;
     await bridge("PostToolUse", TOKEN, { tool_name: "Grep", tool_input: { pattern: "x" } });

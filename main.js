@@ -1068,6 +1068,9 @@ var AGENT_TOOLS = /* @__PURE__ */ new Set(["Agent", "Task"]);
 function addsContext(event) {
   return event === "SessionStart" || event === "UserPromptSubmit";
 }
+function answersHook(payload) {
+  return addsContext(payload.hook_event_name) || payload.hook_event_name === "PreToolUse" && payload.tool_name === "Read";
+}
 function isSessionEvent(value) {
   var _a7;
   if (typeof value !== "object" || value === null) return false;
@@ -1075,9 +1078,9 @@ function isSessionEvent(value) {
   if (typeof v3.hook_event_name !== "string") return false;
   if (SESSION_EVENTS.has(v3.hook_event_name)) return true;
   if (SUBAGENT_EVENTS.has(v3.hook_event_name)) return typeof v3.agent_id === "string";
-  if (v3.hook_event_name === "PostToolUse") {
-    return v3.tool_name === "Read" && typeof ((_a7 = v3.tool_input) == null ? void 0 : _a7.file_path) === "string";
-  }
+  const readsFile = v3.tool_name === "Read" && typeof ((_a7 = v3.tool_input) == null ? void 0 : _a7.file_path) === "string";
+  if (v3.hook_event_name === "PostToolUse") return readsFile;
+  if (v3.hook_event_name === "PreToolUse" && v3.tool_name === "Read") return readsFile;
   return v3.hook_event_name === "PreToolUse" && typeof v3.tool_name === "string" && AGENT_TOOLS.has(v3.tool_name) && typeof v3.tool_input === "object" && v3.tool_input !== null;
 }
 var ReviewServer = class {
@@ -1173,7 +1176,7 @@ var ReviewServer = class {
         panel.onNeedsAttention(parsed);
       } else if (isSessionEvent(parsed)) {
         const returned = panel.onSessionEvent(parsed);
-        if (addsContext(parsed.hook_event_name) && typeof returned === "string") context = returned;
+        if (answersHook(parsed) && typeof returned === "string") context = returned;
       }
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end(context != null ? context : "");
@@ -1260,6 +1263,52 @@ function quoteLegacyCommands(hooks, paths) {
   return changed;
 }
 
+// src/hooks/hookEntries.ts
+function ensureHook(hooks, event, spec) {
+  var _a7;
+  const entries = (_a7 = hooks[event]) != null ? _a7 : hooks[event] = [];
+  const existing = entries.filter((entry) => !spec.distinctMatcher || entry.matcher === spec.matcher).flatMap((entry) => {
+    var _a8;
+    return (_a8 = entry.hooks) != null ? _a8 : [];
+  }).find((h2) => h2.command === spec.command);
+  if (!existing) {
+    entries.push({
+      // Omitted entirely for Stop/Notification: neither runs per-tool, so
+      // there's nothing for a matcher to match against.
+      ...spec.matcher === void 0 ? {} : { matcher: spec.matcher },
+      hooks: [{ type: "command", command: spec.command, timeout: spec.timeout }]
+    });
+    return true;
+  }
+  if (existing.timeout !== spec.timeout) {
+    existing.timeout = spec.timeout;
+    return true;
+  }
+  return false;
+}
+function removeHook(hooks, event, spec) {
+  var _a7, _b;
+  const entries = hooks[event];
+  if (!entries) return false;
+  let changed = false;
+  for (const entry of entries) {
+    if (spec.distinctMatcher && entry.matcher !== spec.matcher) continue;
+    const kept = ((_a7 = entry.hooks) != null ? _a7 : []).filter((h2) => h2.command !== spec.command);
+    if (kept.length !== ((_b = entry.hooks) != null ? _b : []).length) {
+      entry.hooks = kept;
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  const remaining = entries.filter((entry) => {
+    var _a8;
+    return ((_a8 = entry.hooks) != null ? _a8 : []).length > 0;
+  });
+  if (remaining.length > 0) hooks[event] = remaining;
+  else delete hooks[event];
+  return true;
+}
+
 // src/hooks/hookSpecs.ts
 var HOOK_SETTINGS_FILE = "claude-settings.json";
 var MULTI_AGENT_ONLY_EVENTS = ["SessionEnd", "StopFailure"];
@@ -1269,6 +1318,7 @@ var MATCHER = "Edit|Write|NotebookEdit";
 var BASH_MATCHER = "Bash";
 var AGENT_MATCHER = "Agent|Task";
 var READ_MATCHER = "Read";
+var IGNORE_READ_MATCHER = "Read";
 var DEFAULT_TIMEOUT_SECONDS = 15;
 var TURN_END_TIMEOUT_SECONDS = 10;
 var NOTIFICATION_TIMEOUT_SECONDS = 5;
@@ -1289,9 +1339,10 @@ function terminusHooks(paths, options) {
     ...MULTI_AGENT_ONLY_EVENTS.map((event) => ({ event, ...session, wanted: multiAgent })),
     ...SHARED_SESSION_EVENTS.map((event) => ({ event, ...session, wanted: true })),
     ...SUBAGENT_EVENTS2.map((event) => ({ event, ...session, wanted: trackSubagents })),
-    // The same command path under PreToolUse is only ever this entry, so
-    // ensureHook/removeHook's command match finds it beside hook-bridge.sh's.
-    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, wanted: trackSubagents },
+    // Two session-event entries under PreToolUse, told apart by matcher, so
+    // that one going (subagent tracking off) never takes the other with it.
+    { event: "PreToolUse", matcher: AGENT_MATCHER, ...session, distinctMatcher: true, wanted: trackSubagents },
+    { event: "PreToolUse", matcher: IGNORE_READ_MATCHER, ...session, distinctMatcher: true, wanted: multiAgent },
     // Likewise the only session-event entry under PostToolUse.
     { event: "PostToolUse", matcher: READ_MATCHER, ...session, wanted: multiAgent }
   ];
@@ -1369,56 +1420,13 @@ async function provisionClaudeSettings(app, manifest, options) {
   const hooks = (_a7 = settings.hooks) != null ? _a7 : settings.hooks = {};
   let changed = quoteLegacyCommands(hooks, [paths.hookBridge, paths.turnEnd, paths.notification, paths.sessionEvent]);
   for (const spec of specs) {
-    const specChanged = spec.wanted ? ensureHook(hooks, spec.event, spec) : removeHook(hooks, spec.event, spec.command);
+    const specChanged = spec.wanted ? ensureHook(hooks, spec.event, spec) : removeHook(hooks, spec.event, spec);
     changed || (changed = specChanged);
   }
   if (changed) {
     await (0, import_terminus_node_bridge2.writeTextFile)(settingsPath, JSON.stringify(settings, null, 2) + "\n");
   }
   await ensureGitignoreEntry(basePath);
-}
-function ensureHook(hooks, event, spec) {
-  var _a7;
-  const entries = (_a7 = hooks[event]) != null ? _a7 : hooks[event] = [];
-  const existing = entries.filter((entry) => !spec.distinctMatcher || entry.matcher === spec.matcher).flatMap((entry) => {
-    var _a8;
-    return (_a8 = entry.hooks) != null ? _a8 : [];
-  }).find((h2) => h2.command === spec.command);
-  if (!existing) {
-    entries.push({
-      // Omitted entirely for Stop/Notification: neither runs per-tool, so
-      // there's nothing for a matcher to match against.
-      ...spec.matcher === void 0 ? {} : { matcher: spec.matcher },
-      hooks: [{ type: "command", command: spec.command, timeout: spec.timeout }]
-    });
-    return true;
-  }
-  if (existing.timeout !== spec.timeout) {
-    existing.timeout = spec.timeout;
-    return true;
-  }
-  return false;
-}
-function removeHook(hooks, event, command) {
-  var _a7, _b;
-  const entries = hooks[event];
-  if (!entries) return false;
-  let changed = false;
-  for (const entry of entries) {
-    const kept = ((_a7 = entry.hooks) != null ? _a7 : []).filter((h2) => h2.command !== command);
-    if (kept.length !== ((_b = entry.hooks) != null ? _b : []).length) {
-      entry.hooks = kept;
-      changed = true;
-    }
-  }
-  if (!changed) return false;
-  const remaining = entries.filter((entry) => {
-    var _a8;
-    return ((_a8 = entry.hooks) != null ? _a8 : []).length > 0;
-  });
-  if (remaining.length > 0) hooks[event] = remaining;
-  else delete hooks[event];
-  return true;
 }
 async function ensureGitignoreEntry(basePath) {
   var _a7;
@@ -1728,7 +1736,8 @@ exit 0
 # StopFailure (a turn that ended in an error, the lead's or a subagent's), and,
 # while subagents are tracked, the lead's Agent tool call (PreToolUse),
 # SubagentStart and SubagentStop; and the Read tool's PostToolUse, which
-# says which files Claude read for the group's "Claude also opened". Each payload carries its own
+# says which files Claude read for the group's "Claude also opened", and its
+# PreToolUse, which refuses a file the group ignores. Each payload carries its own
 # hook_event_name, so they share a script and a route (/session-event)
 # rather than one of each. Only installed while the Multi-agent experience
 # is selected (see provisionSettings.ts).
@@ -1742,11 +1751,14 @@ exit 0
 #
 # Always exits 0. Prints only what the plugin answers, which is empty for
 # every event but SessionStart and UserPromptSubmit, whose stdout Claude
-# Code adds to Claude's context; a status update has no business putting
-# anything there. At SessionStart the plugin may answer a short note for
-# that context (while agents may delegate on their own) and the Terminus
-# group's notes; at UserPromptSubmit, what changed in those notes since. An
-# unreachable review server just means this one event goes unrecorded.
+# Code adds to Claude's context, and the Read tool's PreToolUse; a status
+# update has no business putting anything there. At SessionStart the plugin
+# may answer a short note for that context (while agents may delegate on
+# their own) and the Terminus group's files and ignored files; at
+# UserPromptSubmit, what changed in those since. To a Read of an ignored
+# file it answers Claude Code's JSON decision refusing it, and to any other
+# read nothing, which lets it go ahead. An unreachable review server just
+# means this one event goes unrecorded, and a read goes ahead.
 set -u
 
 INPUT="$(cat)"
@@ -17480,7 +17492,7 @@ function resolveGroupsData(saved) {
   const groups = Array.isArray(s15.groups) ? s15.groups.filter((g2) => typeof (g2 == null ? void 0 : g2.id) === "string" && typeof g2.name === "string" && typeof g2.color === "string") : [];
   const ids = new Set(groups.map((g2) => g2.id));
   return {
-    groups: groups.map((g2) => ({
+    groups: groups.map((g2) => withFiles({
       ...g2,
       // Groups from before automatic naming: "Group 3" was a placeholder,
       // anything else was typed.
@@ -17488,6 +17500,7 @@ function resolveGroupsData(saved) {
       folder: typeof g2.folder === "string" ? g2.folder : null,
       note: typeof g2.note === "string" ? g2.note : null,
       notes: resolveNotes(g2.notes, typeof g2.note === "string" ? g2.note : null),
+      ignored: resolveNotes(g2.ignored, null),
       collapsed: g2.collapsed === true,
       settledAt: typeof g2.settledAt === "number" ? g2.settledAt : null,
       snoozedUntil: typeof g2.snoozedUntil === "number" ? g2.snoozedUntil : null,
@@ -17499,6 +17512,9 @@ function resolveGroupsData(saved) {
     tabGroups: isStringRecord(s15.tabGroups) ? s15.tabGroups : {},
     nextNumber: typeof s15.nextNumber === "number" && s15.nextNumber >= 1 ? s15.nextNumber : groups.length + 1
   };
+}
+function withFiles(group) {
+  return { ...group, ignored: group.ignored.filter((p2) => !group.notes.includes(p2)) };
 }
 function resolveNotes(saved, main) {
   const paths = Array.isArray(saved) ? saved.filter((p2) => typeof p2 === "string" && p2.length > 0) : [];
@@ -17547,6 +17563,7 @@ var GroupStore = class extends TypedEmitter {
       folder: null,
       note: null,
       notes: [],
+      ignored: [],
       collapsed: false,
       settledAt: null,
       snoozedUntil: null,
@@ -17661,6 +17678,7 @@ var GroupStore = class extends TypedEmitter {
     if (!group || group.note === path) return;
     group.note = path;
     group.notes = withMainFirst(group.notes, path);
+    if (path !== null) group.ignored = group.ignored.filter((p2) => p2 !== path);
     this.changed();
   }
   notesOf(id) {
@@ -17679,6 +17697,7 @@ var GroupStore = class extends TypedEmitter {
     const added = [...new Set(paths)].filter((p2) => p2.length > 0 && !group.notes.includes(p2));
     if (added.length === 0) return [];
     group.notes = [...group.notes, ...added];
+    group.ignored = group.ignored.filter((p2) => !added.includes(p2));
     this.changed();
     return added;
   }
@@ -17689,6 +17708,32 @@ var GroupStore = class extends TypedEmitter {
     if (!group || !group.notes.includes(path)) return false;
     group.notes = group.notes.filter((p2) => p2 !== path);
     if (group.note === path) group.note = null;
+    this.changed();
+    return true;
+  }
+  ignoredOf(id) {
+    var _a7, _b;
+    return (_b = (_a7 = this.get(id)) == null ? void 0 : _a7.ignored) != null ? _b : [];
+  }
+  /** Has the group's sessions ignore files, taking them out of its files
+   *  (and unlinking the main note if it's one). Returns the paths actually
+   *  added. */
+  ignore(id, paths) {
+    const group = this.get(id);
+    if (!group) return [];
+    const added = [...new Set(paths)].filter((p2) => p2.length > 0 && !group.ignored.includes(p2));
+    if (added.length === 0) return [];
+    group.ignored = [...group.ignored, ...added];
+    group.notes = group.notes.filter((p2) => !added.includes(p2));
+    if (group.note !== null && added.includes(group.note)) group.note = null;
+    this.changed();
+    return added;
+  }
+  /** Stops ignoring a file. It doesn't become one of the group's files. */
+  unignore(id, path) {
+    const group = this.get(id);
+    if (!group || !group.ignored.includes(path)) return false;
+    group.ignored = group.ignored.filter((p2) => p2 !== path);
     this.changed();
     return true;
   }
@@ -17710,6 +17755,14 @@ var GroupStore = class extends TypedEmitter {
         if (next !== null && !notes.includes(next)) notes.push(next);
       }
       group.notes = withMainFirst(notes, group.note);
+      const ignored = [];
+      for (const path of group.ignored) {
+        const moved = movedPath(path, oldPath, newPath);
+        if (moved !== void 0) changed = true;
+        const next = moved === void 0 ? path : moved;
+        if (next !== null && !ignored.includes(next)) ignored.push(next);
+      }
+      group.ignored = ignored;
     }
     if (changed) this.changed();
   }
@@ -17779,6 +17832,42 @@ var GroupStore = class extends TypedEmitter {
 // src/groups/groupNotes.ts
 var import_obsidian8 = require("obsidian");
 
+// src/groups/groupEntries.ts
+function folderEntry(folderPath) {
+  const trimmed = folderPath.replace(/^\/+|\/+$/g, "");
+  return trimmed.length > 0 ? `${trimmed}/` : null;
+}
+function isFolderEntry(entry) {
+  return entry.endsWith("/");
+}
+function entryPath(entry) {
+  return isFolderEntry(entry) ? entry.slice(0, -1) : entry;
+}
+function closestEntry(entries, path) {
+  let best = null;
+  for (const entry of entries) {
+    const takesIn = entry === path || isFolderEntry(entry) && path.startsWith(entry);
+    if (takesIn && (best === null || entry.length > best.length)) best = entry;
+  }
+  return best;
+}
+function covers(entries, path) {
+  return closestEntry(entries, path) !== null;
+}
+function isIgnored(path, files, ignored) {
+  const ignoredBy = closestEntry(ignored, path);
+  if (ignoredBy === null) return false;
+  const usedBy = closestEntry(files, path);
+  return usedBy === null || ignoredBy.length > usedBy.length;
+}
+function entryName(entry) {
+  const path = entryPath(entry);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (isFolderEntry(entry)) return `${name}/`;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
+}
+
 // src/groups/groupNotesContext.ts
 var MAX_LISTED_NOTES = 50;
 function notePathDisplay(vaultBase, sessionCwd) {
@@ -17793,7 +17882,7 @@ function notePathDisplay(vaultBase, sessionCwd) {
 function composeNotesContext(notes, display) {
   if (notes.length === 0) return null;
   return [
-    "The user is working on these notes, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
+    "The user is working on these files, listed in their Terminus group. Read one when it bears on the request; don't read them all up front:",
     ...listed(notes, display)
   ].join("\n");
 }
@@ -17801,10 +17890,42 @@ function composeNotesDelta(told, current, display) {
   const { added, removed } = diffNotes(told, current);
   if (added.length === 0 && removed.length === 0) return null;
   return [
-    "The user changed the notes in their Terminus group:",
-    ...cap(added, (p2) => `+ ${display(p2)}`),
-    ...cap(removed, (p2) => `- ${display(p2)} (no longer part of the work)`)
+    "The user changed the files in their Terminus group:",
+    ...cap(added, (p2) => `+ ${shown(p2, display)}`),
+    ...cap(removed, (p2) => `- ${shown(p2, display)} (no longer part of the work)`)
   ].join("\n");
+}
+function composeIgnoredContext(ignored, display) {
+  if (ignored.length === 0) return null;
+  return [
+    "The user asked you to ignore these files for this work, listed in their Terminus group. Don't read them or rely on what they say, even where another file points to them:",
+    ...listed(ignored, display)
+  ].join("\n");
+}
+function composeIgnoredDelta(told, current, display) {
+  const { added, removed } = diffNotes(told, current);
+  if (added.length === 0 && removed.length === 0) return null;
+  return [
+    "The user changed which files to ignore in their Terminus group:",
+    ...cap(
+      added,
+      (p2) => isFolderEntry(p2) ? `+ ${display(p2)} (a folder: ignore everything in it; don't read its files or rely on what they say, including anything you already took from them)` : `+ ${display(p2)} (ignore it: don't read it or rely on what it says, including anything you already took from it)`
+    ),
+    ...cap(removed, (p2) => `- ${display(p2)} (${isFolderEntry(p2) ? "a folder, " : ""}no longer ignored; use it if it bears on the request)`)
+  ].join("\n");
+}
+function ignoredReadDenial(vaultPath, files, ignored, display) {
+  var _a7;
+  if (vaultPath === null || !isIgnored(vaultPath, files, ignored)) return null;
+  const entry = (_a7 = closestEntry(ignored, vaultPath)) != null ? _a7 : vaultPath;
+  const what = entry === vaultPath ? display(vaultPath) : `${display(vaultPath)}, which is in ${display(entry)}`;
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: `The user asked you to ignore ${what} (listed under Ignored in their Terminus group), so Terminus stopped this read. Work without it; if you really need it, ask the user to stop ignoring it.`
+    }
+  });
 }
 function diffNotes(told, current) {
   const was = new Set(told);
@@ -17826,13 +17947,16 @@ function joinContext(...parts) {
   return present.length > 0 ? present.join("\n\n") : null;
 }
 function listed(notes, display) {
-  return cap(notes, (p2) => `- ${display(p2)}`);
+  return cap(notes, (p2) => `- ${shown(p2, display)}`);
+}
+function shown(entry, display) {
+  return isFolderEntry(entry) ? `${display(entry)} (a folder: everything in it)` : display(entry);
 }
 function cap(paths, line) {
-  const shown = paths.slice(0, MAX_LISTED_NOTES).map(line);
+  const shown2 = paths.slice(0, MAX_LISTED_NOTES).map(line);
   const rest = paths.length - MAX_LISTED_NOTES;
-  if (rest > 0) shown.push(`\u2026and ${rest} more (listed in the Terminus sidebar)`);
-  return shown;
+  if (rest > 0) shown2.push(`\u2026and ${rest} more (listed in the Terminus sidebar)`);
+  return shown2;
 }
 function trimSlash(path) {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
@@ -17843,8 +17967,8 @@ function startPrompt(paths, toldAsContext) {
     return paths.length === 1 ? `Read ${paths[0]} and let's work on it.` : `Read ${listWords(paths)} and let's work on them.`;
   }
   const names = paths.map(noteName);
-  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more notes`] : names;
-  return `Let's work on ${listWords(shown)}.`;
+  const shown2 = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more files`] : names;
+  return `Let's work on ${listWords(shown2)}.`;
 }
 function listWords(items) {
   if (items.length <= 1) return items.join("");
@@ -17857,9 +17981,6 @@ function noteName(path) {
 
 // src/groups/groupNotes.ts
 var NOTE_STATUSES = ["active", "review", "parked", "done"];
-function isNoteStatus(value) {
-  return typeof value === "string" && NOTE_STATUSES.includes(value);
-}
 function noteFile(plugin, path) {
   if (!path) return null;
   const file = plugin.app.vault.getAbstractFileByPath(path);
@@ -17918,9 +18039,10 @@ function startClaudeOnNote(plugin, file) {
 }
 function linkedNotesNotInGroup(plugin, groupId, main) {
   var _a7;
-  const inGroup = new Set(plugin.groupStore.notesOf(groupId));
+  const files = plugin.groupStore.notesOf(groupId);
+  const ignored = plugin.groupStore.ignoredOf(groupId);
   const links = Object.keys((_a7 = plugin.app.metadataCache.resolvedLinks[main.path]) != null ? _a7 : {});
-  return links.map((path) => plugin.app.vault.getAbstractFileByPath(path)).filter((f) => f instanceof import_obsidian8.TFile && f.path !== main.path && !inGroup.has(f.path));
+  return links.map((path) => plugin.app.vault.getAbstractFileByPath(path)).filter((f) => f instanceof import_obsidian8.TFile && f.path !== main.path && !covers(files, f.path) && !covers(ignored, f.path));
 }
 var NoteSuggestModal = class extends import_obsidian8.FuzzySuggestModal {
   constructor(plugin, onPick) {
@@ -18102,23 +18224,33 @@ function addNoteMenuItems(menu, plugin, file, leaf) {
       (item) => item.setTitle("Start Claude on this note").setIcon("square-terminal").onClick(() => void startClaudeOnNotes(plugin, [note]))
     );
   }
-  if (groupItems) addGroupNoteItems(menu, plugin, [note]);
+  if (groupItems) addGroupNoteItems(menu, plugin, [note.path]);
   else if (movable && leaf) addMoveItems(menu, plugin, { tab: leaf }, void 0, "obsidian");
 }
-function addFilesMenuItems(menu, plugin, files) {
-  if (files.length === 0) return;
+function addFilesMenuItems(menu, plugin, items) {
+  const files = items.filter((item) => item instanceof import_obsidian10.TFile);
+  const entries = items.map((item) => item instanceof import_obsidian10.TFolder ? folderEntry(item.path) : item.path).filter((e) => e !== null);
+  const groupItems = plugin.groupStore.list().length > 0 && entries.length > 0;
+  if (files.length === 0 && !groupItems) return;
   menu.addSeparator();
-  menu.addItem(
-    (item) => item.setTitle(`Start Claude on these ${files.length} notes`).setIcon("square-terminal").onClick(() => void startClaudeOnNotes(plugin, files))
-  );
-  addGroupNoteItems(menu, plugin, files);
+  if (files.length > 0) {
+    menu.addItem(
+      (item) => item.setTitle(files.length === 1 ? "Start Claude on this file" : `Start Claude on these ${files.length} files`).setIcon("square-terminal").onClick(() => void startClaudeOnNotes(plugin, files))
+    );
+  }
+  if (groupItems) addGroupNoteItems(menu, plugin, entries);
 }
-function addGroupNoteItems(menu, plugin, files) {
+function addFolderMenuItems(menu, plugin, folder) {
+  const entry = folderEntry(folder.path);
+  if (!entry || plugin.groupStore.list().length === 0) return;
+  menu.addSeparator();
+  addGroupNoteItems(menu, plugin, [entry]);
+}
+function addGroupNoteItems(menu, plugin, paths) {
   const { groupStore } = plugin;
   const groups = groupStore.list();
   if (groups.length === 0) return;
-  const paths = files.map((f) => f.path);
-  const missingFrom = (group) => paths.some((p2) => !group.notes.includes(p2));
+  const missingFrom = (group) => paths.some((p2) => !covers(group.notes, p2));
   const active = groupStore.get(groupStore.activeGroupId);
   if (active && missingFrom(active)) {
     menu.addItem((item) => {
@@ -18141,6 +18273,18 @@ function addGroupNoteItems(menu, plugin, files) {
       item.setTitle(`Remove from ${groupLabel("obsidian", group)}`).setIcon("folder-output").onClick(() => inIt.forEach((p2) => plugin.groups.removeNoteFromGroup(group.id, p2)));
     });
   }
+  if (active && paths.some((p2) => !active.ignored.includes(p2))) {
+    menu.addItem(
+      (item) => item.setTitle(`Tell Claude in ${groupLabel("obsidian", active)} to ignore ${paths.length === 1 ? "it" : "them"}`).setIcon("ban").onClick(() => groupStore.ignore(active.id, [...paths]))
+    );
+  }
+  for (const group of groups) {
+    const ignored = paths.filter((p2) => group.ignored.includes(p2));
+    if (ignored.length === 0) continue;
+    menu.addItem(
+      (item) => item.setTitle(`Stop ignoring in ${groupLabel("obsidian", group)}`).setIcon("undo-2").onClick(() => ignored.forEach((p2) => groupStore.unignore(group.id, p2)))
+    );
+  }
 }
 function showGroupMenu(evt, plugin, group, anchor, actions) {
   const menu = new TerminusMenu();
@@ -18162,7 +18306,7 @@ function showGroupMenu(evt, plugin, group, anchor, actions) {
     const linked = linkedNotesNotInGroup(plugin, group.id, note);
     if (linked.length > 0) {
       menu.addItem(
-        (item) => item.setTitle(`Add the ${linked.length === 1 ? "note" : `${linked.length} notes`} \u201C${note.basename}\u201D links to`).setIcon("link").onClick(() => plugin.groupStore.addNotes(group.id, linked.map((f) => f.path)))
+        (item) => item.setTitle(`Add the ${linked.length === 1 ? "file" : `${linked.length} files`} \u201C${note.basename}\u201D links to`).setIcon("link").onClick(() => plugin.groupStore.addNotes(group.id, linked.map((f) => f.path)))
       );
     }
     menu.addItem((item) => item.setTitle("Change main note\u2026").setIcon("star").onClick(pickMain));
@@ -18561,7 +18705,19 @@ function parseObsidianFileUri(text) {
 function isVaultFileDrag(app) {
   var _a7, _b;
   const type = (_b = (_a7 = app.dragManager) == null ? void 0 : _a7.draggable) == null ? void 0 : _b.type;
-  return type === "file" || type === "files";
+  return type === "file" || type === "files" || type === "folder";
+}
+function itemEntry(item) {
+  return item instanceof import_obsidian11.TFolder ? folderEntry(item.path) : item.path;
+}
+function draggedVaultItems(app, evt) {
+  var _a7;
+  const draggable = (_a7 = app.dragManager) == null ? void 0 : _a7.draggable;
+  if ((draggable == null ? void 0 : draggable.type) === "folder" && draggable.file instanceof import_obsidian11.TFolder) return [draggable.file];
+  if ((draggable == null ? void 0 : draggable.type) === "files" && Array.isArray(draggable.files)) {
+    return draggable.files.filter((f) => f instanceof import_obsidian11.TFile || f instanceof import_obsidian11.TFolder);
+  }
+  return draggedVaultFiles(app, evt);
 }
 function draggedVaultFiles(app, evt) {
   var _a7, _b, _c2, _d;
@@ -18588,14 +18744,21 @@ var import_obsidian12 = require("obsidian");
 function notesToOffer(mentioned, groupNotes, offeredThisSession, showing2 = []) {
   const out = [];
   for (const path of mentioned) {
-    if (groupNotes.includes(path) || offeredThisSession.has(path) || showing2.includes(path) || out.includes(path)) continue;
+    if (covers(groupNotes, path) || offeredThisSession.has(path) || showing2.includes(path) || out.includes(path)) continue;
     out.push(path);
   }
   return out;
 }
 function offerText(names, groupName) {
-  const what = names.length === 1 ? names[0] : `${names.length} notes`;
-  return `Add ${what} to Terminus group \u201C${groupName}\u201D?`;
+  const what = names.length === 1 ? names[0] : `${names.length} ${noun(names)}`;
+  return groupName === null ? `Start a Terminus group with ${what}?` : `Add ${what} to Terminus group \u201C${groupName}\u201D?`;
+}
+function addedText(names, groupName) {
+  return `Added ${names.length === 1 ? "" : `${names.length} ${noun(names)} `}to \u201C${groupName}\u201D`;
+}
+function noun(names) {
+  const folders = names.filter((name) => name.endsWith("/")).length;
+  return folders === 0 ? "files" : folders === names.length ? "folders" : "items";
 }
 
 // src/groups/NoteOfferChip.ts
@@ -18614,16 +18777,18 @@ var NoteOfferChip = class {
   get showing() {
     return this.notes.map((note) => note.path);
   }
+  /** `groupName` null: the terminal is in no group, and taking the offer
+   *  starts one. */
   show(notes, groupName, groupColor) {
     this.notes = [...this.notes, ...notes];
     const el2 = this.ensureEl();
     el2.empty();
     el2.removeClass("is-done");
-    el2.setCssProps({ "--terminus-offer-color": groupColor });
+    el2.setCssProps({ "--terminus-offer-color": groupColor != null ? groupColor : "var(--interactive-accent)" });
     el2.createSpan({ cls: "terminus-note-offer-dot" });
     el2.createSpan({ cls: "terminus-note-offer-text", text: offerText(this.notes.map((note) => note.name), groupName) });
     (0, import_obsidian12.setTooltip)(el2, this.notes.map((note) => note.path).join("\n"), { placement: "top" });
-    const add = el2.createEl("button", { cls: "terminus-note-offer-add mod-cta", text: "Add" });
+    const add = el2.createEl("button", { cls: "terminus-note-offer-add mod-cta", text: groupName === null ? "Start group" : "Add" });
     const close = el2.createEl("button", { cls: "terminus-note-offer-close clickable-icon", attr: { "aria-label": "Not now" } });
     (0, import_obsidian12.setIcon)(close, "x");
     for (const button of [add, close]) {
@@ -18632,9 +18797,9 @@ var NoteOfferChip = class {
     }
     add.addEventListener("click", () => {
       const paths = this.showing;
-      this.opts.onAdd(paths);
-      this.done(groupName);
       this.opts.refocus();
+      const names = this.notes.map((note) => note.name);
+      void this.opts.onAdd(paths).then((name) => name === null ? this.hide() : this.done(name, names));
     });
     close.addEventListener("click", () => {
       this.hide();
@@ -18655,14 +18820,13 @@ var NoteOfferChip = class {
     (_a7 = this.el) == null ? void 0 : _a7.remove();
     this.el = null;
   }
-  done(groupName) {
+  done(groupName, names) {
     const el2 = this.ensureEl();
-    const count = this.notes.length;
     this.notes = [];
     el2.empty();
     el2.addClass("is-done");
     (0, import_obsidian12.setIcon)(el2.createSpan({ cls: "terminus-note-offer-check" }), "check");
-    el2.createSpan({ cls: "terminus-note-offer-text", text: `Added ${count === 1 ? "" : `${count} notes `}to \u201C${groupName}\u201D` });
+    el2.createSpan({ cls: "terminus-note-offer-text", text: addedText(names, groupName) });
     this.startTimer(DONE_MS);
   }
   ensureEl() {
@@ -18699,7 +18863,7 @@ function openedInGroup(lists, notes, hidden) {
   const merged = /* @__PURE__ */ new Map();
   for (const list of lists) {
     for (const file of list) {
-      if (notes.includes(file.path) || hidden.has(file.path)) continue;
+      if (covers(notes, file.path) || hidden(file.path)) continue;
       const before = merged.get(file.path);
       if (!before) {
         merged.set(file.path, { ...file });
@@ -18824,6 +18988,8 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
      *  already running when Terminus loaded gets the whole list with its next
      *  message. Not saved: a resumed session starts again with SessionStart. */
     this.toldNotes = null;
+    /** Likewise for the files it was asked to ignore. */
+    this.toldIgnored = null;
     /** Vault files this terminal's Claude session read or edited, and the
      *  ones the user hid from the group's "Claude also opened" (see
      *  groups/claudeOpened.ts). Both start over with the session. */
@@ -18831,6 +18997,9 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
     this.openedHidden = /* @__PURE__ */ new Set();
     /** Notes already offered for the group in this session (see offerNotes). */
     this.offeredNotes = /* @__PURE__ */ new Set();
+    /** Reads the Read hook refused this session, by the ignored entry (a
+     *  file, or a folder) that refused them. */
+    this.refusedReads = /* @__PURE__ */ new Map();
     this.noteOffer = null;
     /** Set by setState when this view is a restored terminal whose saved
      *  session should be resumed once its shell is ready. */
@@ -18985,7 +19154,7 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       onInsert: (text, file) => {
         var _a8;
         (_a8 = this.pty) == null ? void 0 : _a8.write(text);
-        this.offerNotes([file]);
+        this.offerNotes([file.path]);
       },
       onPassthrough: (text) => {
         var _a8;
@@ -19307,14 +19476,24 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
    *  helper terminal, which has its own task. A terminal in no group knows
    *  no notes, so moving one out of its group tells Claude they're gone. */
   groupNotesForClaude() {
+    return this.toldAnything() ? this.plugin.groupStore.notesOf(this.groupIdValue) : null;
+  }
+  /** The files this session should ignore, on the same terms. */
+  groupIgnoredForClaude() {
+    return this.toldAnything() ? this.plugin.groupStore.ignoredOf(this.groupIdValue) : null;
+  }
+  toldAnything() {
     const { plugin } = this;
-    if (plugin.experience !== "multi-agent" || !plugin.settings.multiAgent.tellClaudeGroupNotes || this.agentDepth > 0) return null;
-    return plugin.groupStore.notesOf(this.groupIdValue);
+    return plugin.experience === "multi-agent" && plugin.settings.multiAgent.tellClaudeGroupNotes && this.agentDepth === 0;
   }
   /** What this terminal's Claude session was last told about its group's
    *  notes, or null when it hasn't been told anything. */
   get notesToldToClaude() {
     return this.toldNotes;
+  }
+  /** Likewise for the files it was asked to ignore. */
+  get ignoredToldToClaude() {
+    return this.toldIgnored;
   }
   /** Records what the session now knows and has the sidebar redraw its
    *  "adding"/"removing" marks, which the session store's own change
@@ -19322,25 +19501,38 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
   setToldNotes(notes) {
     const before = this.toldNotes;
     this.toldNotes = notes ? [...notes] : null;
-    const same = before === null || notes === null ? before === notes : before.length === notes.length && before.every((path, i8) => path === notes[i8]);
-    if (!same) this.plugin.refreshTerminusViews();
+    if (!sameList(before, notes)) this.plugin.refreshTerminusViews();
   }
-  /** SessionStart: the whole list, which the session now knows. */
+  setToldIgnored(ignored) {
+    const before = this.toldIgnored;
+    this.toldIgnored = ignored ? [...ignored] : null;
+    if (!sameList(before, ignored)) this.plugin.refreshTerminusViews();
+  }
+  /** SessionStart: the whole lists, which the session now knows. */
   groupNotesAtStart(cwd) {
     const current = this.groupNotesForClaude();
+    const ignored = this.groupIgnoredForClaude();
     this.setToldNotes(current);
-    return current ? composeNotesContext(current, notePathDisplay(this.plugin.getVaultBasePath(), cwd)) : null;
+    this.setToldIgnored(ignored);
+    const display = notePathDisplay(this.plugin.getVaultBasePath(), cwd);
+    return joinContext(current && composeNotesContext(current, display), ignored && composeIgnoredContext(ignored, display));
   }
   /** UserPromptSubmit: what changed since the session was last told, or the
-   *  whole list if it never was (it was running before Terminus loaded, or
+   *  whole lists if it never was (it was running before Terminus loaded, or
    *  the setting was off). */
   groupNotesUpdate(cwd) {
     const current = this.groupNotesForClaude();
+    const ignored = this.groupIgnoredForClaude();
     const told = this.toldNotes;
+    const toldIgnored = this.toldIgnored;
     this.setToldNotes(current);
-    if (!current) return null;
+    this.setToldIgnored(ignored);
+    if (!current || !ignored) return null;
     const display = notePathDisplay(this.plugin.getVaultBasePath(), cwd);
-    return told === null ? composeNotesContext(current, display) : composeNotesDelta(told, current, display);
+    return joinContext(
+      told === null ? composeNotesContext(current, display) : composeNotesDelta(told, current, display),
+      toldIgnored === null ? composeIgnoredContext(ignored, display) : composeIgnoredDelta(toldIgnored, ignored, display)
+    );
   }
   /** Notes this terminal's session opened itself (a link Claude printed, the
    *  diff of its own change) joined the group because of it: the session
@@ -19354,43 +19546,40 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
     if (known.length > 0) this.setToldNotes([...told, ...known]);
   }
   /**
-   * Notes the user just handed this terminal's Claude session (dropped on
-   * it, or picked with `[[`): offers to add the ones that aren't group
-   * notes to its Terminus group. Only while Claude is running here, in a
-   * group, in Multi-agent; a note is offered once per session.
+   * Files the user just handed this terminal's Claude session (dropped on
+   * it, or picked with `[[`): offers to add the ones that aren't in its
+   * Terminus group yet, or, for a terminal in no group, to start one with
+   * them, since a group is how a session is told its files. Only while
+   * Claude is running here, in Multi-agent; a file is offered once per
+   * session.
    */
-  offerNotes(files) {
-    var _a7;
-    const groupId = this.groupIdValue;
-    const group = groupId ? this.plugin.groupStore.get(groupId) : void 0;
-    if (this.plugin.experience !== "multi-agent" || !group || !this.noteOffer) return;
+  offerNotes(entries) {
+    var _a7, _b, _c2, _d;
+    if (this.plugin.experience !== "multi-agent" || !this.noteOffer || this.agentDepth > 0) return;
     if (!((_a7 = this.plugin.agentSessionStore.get(this.token)) == null ? void 0 : _a7.running)) return;
-    const paths = notesToOffer(
-      files.map((file) => file.path),
-      group.notes,
-      this.offeredNotes,
-      this.noteOffer.showing
-    );
+    const group = this.groupIdValue ? this.plugin.groupStore.get(this.groupIdValue) : void 0;
+    const paths = notesToOffer(entries, (_b = group == null ? void 0 : group.notes) != null ? _b : [], this.offeredNotes, this.noteOffer.showing);
     if (paths.length === 0) return;
     for (const path of paths) this.offeredNotes.add(path);
-    const byPath = new Map(files.map((file) => [file.path, file]));
     this.noteOffer.show(
-      paths.map((path) => {
-        var _a8, _b;
-        return { path, name: (_b = (_a8 = byPath.get(path)) == null ? void 0 : _a8.basename) != null ? _b : (0, import_terminus_node_bridge18.pathBasename)(path) };
-      }),
-      group.name,
-      group.color
+      paths.map((path) => ({ path, name: entryName(path) })),
+      (_c2 = group == null ? void 0 : group.name) != null ? _c2 : null,
+      (_d = group == null ? void 0 : group.color) != null ? _d : null
     );
   }
-  /** "Add" on the offer. This session already has the notes in its prompt,
-   *  so they aren't announced back to it; the group's other sessions hear
-   *  about them with their next message. */
-  addOfferedNotes(paths) {
-    const groupId = this.groupIdValue;
-    if (!groupId) return;
+  /** "Add" on the offer, or "Start group" in a terminal in none. This
+   *  session already has the files in its prompt, so they aren't announced
+   *  back to it; the group's other sessions hear about them with their next
+   *  message. Resolves to the group's name. */
+  async addOfferedNotes(paths) {
+    var _a7, _b;
+    let groupId = this.groupIdValue;
+    if (!groupId || !this.plugin.groupStore.get(groupId)) {
+      groupId = (await this.plugin.groups.createGroup([this])).id;
+    }
     this.plugin.groupStore.addNotes(groupId, paths);
     this.markNotesTold(paths);
+    return (_b = (_a7 = this.plugin.groupStore.get(groupId)) == null ? void 0 : _a7.name) != null ? _b : null;
   }
   /** What this session read or edited in the vault, less what the user hid. */
   get claudeOpenedFiles() {
@@ -19409,12 +19598,44 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
   noteOpened(absolutePath, kind) {
     var _a7;
     if (this.plugin.experience !== "multi-agent") return;
-    const relative = (0, import_terminus_node_bridge18.pathRelative)(this.plugin.getVaultBasePath(), absolutePath);
-    if (relative.startsWith("..") || (0, import_terminus_node_bridge18.pathIsAbsolute)(relative)) return;
-    if (!(this.app.vault.getAbstractFileByPath(relative) instanceof import_obsidian13.TFile)) return;
+    const relative = this.vaultPathOf(absolutePath);
+    if (relative === null || !(this.app.vault.getAbstractFileByPath(relative) instanceof import_obsidian13.TFile)) return;
     const before = this.opened.get(relative);
     recordOpened(this.opened, relative, kind, Date.now());
     if ((before == null ? void 0 : before.kind) !== ((_a7 = this.opened.get(relative)) == null ? void 0 : _a7.kind)) this.plugin.groups.claudeOpenedChanged();
+  }
+  /** The Read hook: refuses a file the group's sessions are to ignore,
+   *  counting it on the entry that ignores it for the sidebar. Null lets
+   *  the read go ahead. */
+  refuseIgnoredRead(absolutePath, cwd) {
+    var _a7, _b, _c2;
+    const ignored = (_a7 = this.groupIgnoredForClaude()) != null ? _a7 : [];
+    if (ignored.length === 0) return null;
+    const path = this.vaultPathOf(absolutePath);
+    const files = this.plugin.groupStore.notesOf(this.groupIdValue);
+    const denial = ignoredReadDenial(path, files, ignored, notePathDisplay(this.plugin.getVaultBasePath(), cwd));
+    if (denial !== null && path !== null) {
+      const entry = (_b = closestEntry(ignored, path)) != null ? _b : path;
+      this.refusedReads.set(entry, ((_c2 = this.refusedReads.get(entry)) != null ? _c2 : 0) + 1);
+      this.plugin.groups.claudeOpenedChanged();
+    }
+    return denial;
+  }
+  /** How many reads under an ignored entry this session had refused. */
+  refusedReadsOf(entry) {
+    var _a7;
+    return (_a7 = this.refusedReads.get(entry)) != null ? _a7 : 0;
+  }
+  /** Every vault file this session read or edited, the hidden ones too:
+   *  what's in its conversation. */
+  get openedPaths() {
+    return [...this.opened.keys()];
+  }
+  /** A path a hook reported, as a vault path, or null when it's outside
+   *  the vault. */
+  vaultPathOf(absolutePath) {
+    const relative = (0, import_terminus_node_bridge18.pathRelative)(this.plugin.getVaultBasePath(), absolutePath);
+    return relative.startsWith("..") || (0, import_terminus_node_bridge18.pathIsAbsolute)(relative) ? null : relative.split("\\").join("/");
   }
   /** SessionStart / SessionEnd / UserPromptSubmit, and the subagent events.
    *  SessionStart and UserPromptSubmit are installed in both experiences
@@ -19434,6 +19655,7 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
         this.turnBaselines.clear();
         this.offeredNotes.clear();
         (_a7 = this.noteOffer) == null ? void 0 : _a7.hide();
+        this.refusedReads.clear();
         if (this.opened.size > 0 || this.openedHidden.size > 0) {
           this.opened.clear();
           this.openedHidden.clear();
@@ -19458,12 +19680,14 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       case "SessionEnd":
         store.sessionEnded(this.token);
         this.setToldNotes(null);
+        this.setToldIgnored(null);
         if (SESSION_DONE_REASONS.has(payload.reason)) this.rememberClaudeSession(null, null);
         break;
       case "PostToolUse":
         this.noteOpened(payload.tool_input.file_path, "read");
         break;
       case "PreToolUse":
+        if (payload.tool_name === "Read") return this.refuseIgnoredRead(payload.tool_input.file_path, payload.cwd);
         if (this.plugin.tracksSubagents) {
           store.agentLaunched(this.token, payload.tool_input.description, payload.tool_input.subagent_type, payload.tool_input.name);
         }
@@ -19687,11 +19911,11 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       (_a7 = this.pty) == null ? void 0 : _a7.write(shellQuoteIfNeeded(osFilePath));
       return;
     }
-    const vaultFiles = draggedVaultFiles(this.app, evt);
-    if (vaultFiles.length > 0) {
+    const dragged = draggedVaultItems(this.app, evt);
+    if (dragged.length > 0) {
       const base = this.plugin.getVaultBasePath();
-      (_b = this.pty) == null ? void 0 : _b.write(vaultFiles.map((file) => shellQuoteIfNeeded((0, import_terminus_node_bridge18.pathJoin)(base, file.path))).join(" "));
-      this.offerNotes(vaultFiles);
+      (_b = this.pty) == null ? void 0 : _b.write(dragged.map((item) => shellQuoteIfNeeded((0, import_terminus_node_bridge18.pathJoin)(base, item.path))).join(" "));
+      this.offerNotes(dragged.map(itemEntry).filter((entry) => entry !== null));
       return;
     }
     const text = dataTransfer.getData("text/plain").trim();
@@ -20207,6 +20431,10 @@ async function readReviewableText(filePath) {
 function sessionIdentity(payload) {
   if (!payload) return {};
   return { sessionId: payload.session_id, transcriptPath: payload.transcript_path, cwd: payload.cwd };
+}
+function sameList(a, b3) {
+  if (a === null || b3 === null) return a === b3;
+  return a.length === b3.length && a.every((path, i8) => path === b3[i8]);
 }
 
 // src/views/PendingChangesView.ts
@@ -22465,8 +22693,8 @@ function servedPageMoved(note, source) {
   const segments = moved.split("/");
   if (segments.some((segment2) => segment2 === "" || segment2.startsWith("."))) return null;
   const asFolder = request.wantsDirectory && segments[segments.length - 1] === INDEX_FILE;
-  const shown = asFolder ? segments.slice(0, -1) : segments;
-  const path = shown.map(encodeURIComponent).join("/") + (asFolder && shown.length ? "/" : "");
+  const shown2 = asFolder ? segments.slice(0, -1) : segments;
+  const path = shown2.map(encodeURIComponent).join("/") + (asFolder && shown2.length ? "/" : "");
   return {
     pageKey: `file:${root}/${moved}`,
     href: `${url.origin}${SERVE_PREFIX}${request.siteId}/${path}`,
@@ -25693,6 +25921,7 @@ function versionStatus(installed, latest) {
 
 // src/views/TerminusSidebarView.ts
 var TERMINUS_SIDEBAR_VIEW_TYPE = "terminus-sidebar";
+var FILES_SHOWN = 8;
 var DRAG_TYPE = "application/x-terminus-terminals";
 var GROUP_DRAG_TYPE = "application/x-terminus-group";
 var TerminusSidebarView = class extends import_obsidian26.ItemView {
@@ -25724,6 +25953,11 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     /** Groups whose "Claude also opened" shows every file, not just the
      *  most recent few. */
     this.openedExpanded = /* @__PURE__ */ new Set();
+    /** Folded sections the user opened ("<group id>:opened", ":ignored"). */
+    this.sectionsOpen = /* @__PURE__ */ new Set();
+    /** Groups whose Files shows every row, not just the first few. */
+    this.filesExpanded = /* @__PURE__ */ new Set();
+    this.stuckFrame = null;
     this.snoozedOpen = false;
     /** Every re-render goes through here (see renderGuard.ts). */
     this.render = () => this.guardedRender();
@@ -25744,6 +25978,10 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     this.plugin.agentSessionStore.on("change", this.render);
     this.plugin.pendingChangesStore.on("change", this.render);
     this.guardedRender = guardRenderDuringPress(this, this.contentEl, () => this.renderSafely());
+    this.registerDomEvent(this.contentEl, "scroll", () => this.queueStuckPass());
+    this.register(() => {
+      if (this.stuckFrame !== null) window.cancelAnimationFrame(this.stuckFrame);
+    });
     this.registerEvent(this.app.workspace.on("layout-change", this.render));
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.refreshFocus()));
     const front = (_a7 = this.app.workspace.getMostRecentLeaf()) == null ? void 0 : _a7.view;
@@ -25793,6 +26031,7 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     try {
       this.renderNow();
       this.refreshTabFocus();
+      this.markStuck();
     } finally {
       this.rendering = false;
     }
@@ -25800,6 +26039,27 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
       this.renderQueued = false;
       window.setTimeout(this.render, 0);
     }
+  }
+  /** On a frame, so a fling doesn't measure once per scroll event. */
+  queueStuckPass() {
+    if (this.stuckFrame !== null) return;
+    this.stuckFrame = window.requestAnimationFrame(() => {
+      this.stuckFrame = null;
+      this.markStuck();
+    });
+  }
+  /** Marks the group row that's pinned: its card's top has scrolled above
+   *  the pane while the row still rests at the pane's top edge. */
+  markStuck() {
+    const container = this.contentEl;
+    const padding = Number.parseFloat(window.getComputedStyle(container).paddingTop) || 0;
+    container.style.setProperty("--terminus-stick-top", `${-padding}px`);
+    const top = container.getBoundingClientRect().top + container.clientTop;
+    container.querySelectorAll(".terminus-sidebar-group-card > .terminus-sidebar-group-row").forEach((row) => {
+      const card = row.parentElement;
+      const stuck = !!card && container.scrollTop > 0 && card.getBoundingClientRect().top < top && Math.abs(row.getBoundingClientRect().top - top) < 1;
+      row.toggleClass("is-stuck", stuck);
+    });
   }
   renderNow() {
     const container = this.contentEl;
@@ -25970,6 +26230,7 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     for (const leaf of tools) this.renderTab(body, leaf, group);
     this.renderNotes(body, group);
     this.renderOpened(body, group);
+    this.renderIgnored(body, group);
   }
   /**
    * Vault files the group's Claude sessions read or edited that aren't its
@@ -25981,12 +26242,12 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     const opened = this.plugin.groups.claudeOpened(group.id);
     if (opened.length === 0) return;
     const section = body.createDiv({ cls: "terminus-sidebar-notes terminus-sidebar-opened" });
-    const heading2 = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
-    heading2.createSpan({ text: "Claude also opened" });
-    (0, import_obsidian26.setTooltip)(heading2, "Files Claude read or edited that aren't in this Terminus group. Add one to tell every session in the group about it.");
+    const open = this.foldHeading(section, `${group.id}:opened`, "Claude also opened", opened.length, true);
+    (0, import_obsidian26.setTooltip)(section.firstElementChild, "Files Claude read or edited that aren't in this Terminus group. Add one to tell every session in the group about it.");
+    if (!open) return;
     const expanded = this.openedExpanded.has(group.id);
-    const shown = expanded ? opened : opened.slice(0, OPENED_SHOWN);
-    for (const file of shown) this.renderOpenedRow(section, group, file);
+    const shown2 = expanded ? opened : opened.slice(0, OPENED_SHOWN);
+    for (const file of shown2) this.renderOpenedRow(section, group, file);
     if (opened.length > OPENED_SHOWN) {
       const more = section.createDiv({ cls: "terminus-sidebar-opened-more", text: expanded ? "Show fewer" : `Show all ${opened.length}` });
       const toggle = () => {
@@ -25997,6 +26258,137 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
       makeActivatable(more, toggle, () => void 0);
       more.addEventListener("click", toggle);
     }
+  }
+  /**
+   * A section heading that folds: a chevron, the label and, folded, how
+   * many rows it holds. Returns whether the section is open. A section that
+   * can't fold right now (it needs the user) is open with no chevron.
+   */
+  foldHeading(section, key, label, count, foldable) {
+    const open = !foldable || this.sectionsOpen.has(key);
+    const heading2 = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
+    if (foldable) {
+      heading2.addClass("is-foldable");
+      (0, import_obsidian26.setIcon)(heading2.createSpan({ cls: "terminus-sidebar-fold-icon" }), open ? "chevron-down" : "chevron-right");
+    }
+    heading2.createSpan({ text: label });
+    if (!open) heading2.createSpan({ cls: "terminus-sidebar-notes-count", text: String(count) });
+    if (foldable) {
+      const toggle = () => {
+        if (open) this.sectionsOpen.delete(key);
+        else this.sectionsOpen.add(key);
+        this.render();
+      };
+      makeActivatable(heading2, toggle, () => void 0);
+      heading2.addEventListener("click", toggle);
+    }
+    return open;
+  }
+  /** A folder among the group's files: it stands for everything in it, so
+   *  it has no tab of its own; clicking it shows it in the file explorer. */
+  renderFolderEntry(section, group, entry, state) {
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-note-row is-folder" });
+    if (state) row.addClass(`is-${state}`);
+    (0, import_obsidian26.setIcon)(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "folder");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: entryName(entry) });
+    if (state === "adding") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "adding" }), "Claude hears about it with your next message");
+    else if (state === "removing") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "removing" }), "Claude is told it's gone with your next message");
+    (0, import_obsidian26.setTooltip)(row, `${entry}
+A folder: Claude is told everything in it is part of the work`);
+    if (state === "removing") return;
+    const remove = () => this.plugin.groups.removeNoteFromGroup(group.id, entry);
+    const ignore = () => this.plugin.groupStore.ignore(group.id, [entry]);
+    const menu = (evt) => {
+      evt.preventDefault();
+      const m2 = new TerminusMenu();
+      m2.addItem((item) => item.setTitle("Remove from Terminus group").setIcon("x").onClick(remove));
+      m2.addItem((item) => item.setTitle("Tell Claude to ignore it").setIcon("ban").onClick(ignore));
+      m2.showAtMouseEvent(evt);
+    };
+    const reveal = () => this.revealInExplorer(entry);
+    makeActivatable(row, reveal, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "x", "Remove from Terminus group", remove);
+    row.addEventListener("click", reveal);
+    row.addEventListener("contextmenu", menu);
+  }
+  /** Shows a folder entry's folder in the file explorer. */
+  revealInExplorer(entry) {
+    var _a7, _b;
+    const folder = this.app.vault.getAbstractFileByPath(entryPath(entry));
+    const explorer = this.app.workspace.getLeavesOfType("file-explorer")[0];
+    if (!folder || !explorer) return;
+    void this.app.workspace.revealLeaf(explorer);
+    (_b = (_a7 = explorer.view).revealInFolder) == null ? void 0 : _b.call(_a7, folder);
+  }
+  /**
+   * Files the user asked the group's Claude sessions to ignore: at the foot
+   * of the card, each marked "ignoring" until every running session has
+   * been told. One let back in stays, struck through, until they have.
+   */
+  renderIgnored(body, group) {
+    var _a7, _b;
+    const pending = this.plugin.groups.pendingIgnored(group.id);
+    if (group.ignored.length === 0 && pending.removing.length === 0) return;
+    const section = body.createDiv({ cls: "terminus-sidebar-notes terminus-sidebar-ignored" });
+    const activity = this.plugin.groups.ignoredActivity(group.id);
+    const needsYou = pending.adding.length > 0 || pending.removing.length > 0 || [...activity.values()].some((a) => a.alreadyRead);
+    const open = this.foldHeading(section, `${group.id}:ignored`, "Ignored", group.ignored.length, !needsYou);
+    if (open && this.plugin.settings.multiAgent.tellClaudeGroupNotes) {
+      (_a7 = section.firstElementChild) == null ? void 0 : _a7.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "\xB7 kept out of Claude's context" });
+    }
+    if (!open) return;
+    for (const path of group.ignored) {
+      this.renderIgnoredRow(section, group, path, pending.adding.includes(path), (_b = activity.get(path)) != null ? _b : { alreadyRead: false, refused: 0 });
+    }
+    for (const path of pending.removing) {
+      const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-ignored-row is-removing" });
+      (0, import_obsidian26.setIcon)(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), "ban");
+      row.createSpan({ cls: "terminus-sidebar-terminal-name", text: entryName(path) });
+      hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "letting back in" }), "Claude is told it may use it again with your next message");
+      (0, import_obsidian26.setTooltip)(row, path);
+    }
+  }
+  renderIgnoredRow(section, group, entry, telling, activity) {
+    const folder = isFolderEntry(entry);
+    const target = this.app.vault.getAbstractFileByPath(entryPath(entry));
+    const row = section.createDiv({ cls: "terminus-sidebar-terminal terminus-sidebar-tab terminus-sidebar-ignored-row" });
+    (0, import_obsidian26.setIcon)(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), folder ? "folder-x" : "ban");
+    row.createSpan({ cls: "terminus-sidebar-terminal-name", text: entryName(entry) });
+    if (activity.refused > 0) {
+      const count = row.createSpan({ cls: "terminus-sidebar-refused" });
+      (0, import_obsidian26.setIcon)(count.createSpan({ cls: "terminus-sidebar-refused-icon" }), "shield-x");
+      count.createSpan({ text: String(activity.refused) });
+      hint(count, `Terminus refused ${activity.refused === 1 ? "a read" : `${activity.refused} reads`} of ${folder ? "files in it" : "it"} this session`);
+    }
+    if (activity.alreadyRead) {
+      hint(
+        row.createSpan({ cls: "terminus-sidebar-note-tag is-edited", text: "already read" }),
+        `A session in this group read ${folder ? "something in it" : "it"} before you ignored it, so it's still in that conversation. Type /clear in that terminal to drop it.${telling ? " The others are told to ignore it with your next message." : ""}`
+      );
+    } else if (telling) {
+      hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "ignoring" }), "Claude is told to ignore it with your next message");
+    }
+    (0, import_obsidian26.setTooltip)(row, folder ? `${entry}
+A folder: everything in it is ignored` : entry);
+    const stop = () => this.plugin.groupStore.unignore(group.id, entry);
+    const add = () => this.plugin.groupStore.addNotes(group.id, [entry]);
+    const open = () => {
+      if (folder) this.revealInExplorer(entry);
+      else if (target instanceof import_obsidian26.TFile) void this.app.workspace.getLeaf("tab").openFile(target);
+    };
+    const menu = (evt) => {
+      evt.preventDefault();
+      const m2 = new TerminusMenu();
+      m2.addItem((item) => item.setTitle("Stop ignoring").setIcon("undo-2").onClick(stop));
+      m2.addItem((item) => item.setTitle(`Add to Terminus group \u201C${group.name}\u201D`).setIcon("plus").onClick(add));
+      m2.showAtMouseEvent(evt);
+    };
+    makeActivatable(row, open, menu);
+    const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
+    iconButton(actions, "undo-2", "Stop ignoring", stop);
+    row.addEventListener("click", open);
+    row.addEventListener("contextmenu", menu);
   }
   renderOpenedRow(section, group, opened) {
     const file = this.app.vault.getAbstractFileByPath(opened.path);
@@ -26011,6 +26403,7 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     (0, import_obsidian26.setTooltip)(row, file.path);
     const add = () => this.plugin.groupStore.addNotes(group.id, [file.path]);
     const hide = () => this.plugin.groups.hideOpened(group.id, file.path);
+    const ignore = () => this.plugin.groupStore.ignore(group.id, [file.path]);
     const open = () => {
       let existing = null;
       this.app.workspace.iterateRootLeaves((leaf) => {
@@ -26024,12 +26417,14 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
       evt.preventDefault();
       const m2 = new TerminusMenu();
       m2.addItem((item) => item.setTitle(`Add to Terminus group \u201C${group.name}\u201D`).setIcon("plus").onClick(add));
+      m2.addItem((item) => item.setTitle("Tell Claude to ignore it").setIcon("ban").onClick(ignore));
       m2.addItem((item) => item.setTitle("Hide").setIcon("eye-off").onClick(hide));
       m2.showAtMouseEvent(evt);
     };
     makeActivatable(row, open, menu);
     const actions = row.createDiv({ cls: "terminus-sidebar-row-actions" });
     iconButton(actions, "plus", `Add to Terminus group \u201C${group.name}\u201D`, add);
+    iconButton(actions, "ban", "Tell Claude to ignore it", ignore);
     iconButton(actions, "x", "Hide until the session starts over", hide);
     row.addEventListener("click", open);
     row.addEventListener("contextmenu", menu);
@@ -26044,23 +26439,43 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     const pending = this.plugin.groups.pendingNotes(group.id);
     const section = body.createDiv({ cls: "terminus-sidebar-notes" });
     const heading2 = section.createDiv({ cls: "terminus-sidebar-notes-heading" });
-    heading2.createSpan({ text: "Notes" });
+    heading2.createSpan({ text: "Files" });
     if (group.notes.length > 0 && this.plugin.settings.multiAgent.tellClaudeGroupNotes) {
-      heading2.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "\xB7 Claude knows these" });
+      heading2.createSpan({ cls: "terminus-sidebar-notes-gloss", text: "\xB7 in Claude's context" });
     }
     if (group.notes.length === 0 && pending.removing.length === 0) {
-      section.createDiv({ cls: "terminus-sidebar-notes-empty", text: "No notes yet. Drag notes here, or right-click them in the file explorer." });
+      section.createDiv({ cls: "terminus-sidebar-notes-empty", text: "No files yet. Drag files or folders here, or right-click them in the file explorer." });
     }
-    for (const path of group.notes) this.renderNote(section, group, path, pending.adding.includes(path) ? "adding" : null);
+    const expanded = this.filesExpanded.has(group.id);
+    const shown2 = expanded || group.notes.length <= FILES_SHOWN + 1 ? group.notes : group.notes.filter((path, i8) => i8 < FILES_SHOWN || path === group.note || pending.adding.includes(path));
+    for (const path of shown2) this.renderNote(section, group, path, pending.adding.includes(path) ? "adding" : null);
+    if (shown2.length < group.notes.length || expanded) {
+      const more = section.createDiv({
+        cls: "terminus-sidebar-opened-more",
+        text: expanded ? "Show fewer" : `Show all ${group.notes.length}`
+      });
+      const toggle = () => {
+        if (expanded) this.filesExpanded.delete(group.id);
+        else this.filesExpanded.add(group.id);
+        this.render();
+      };
+      makeActivatable(more, toggle, () => void 0);
+      more.addEventListener("click", toggle);
+    }
     for (const path of pending.removing) this.renderNote(section, group, path, "removing");
-    const changes = pending.adding.length + pending.removing.length;
+    const ignoredPending = this.plugin.groups.pendingIgnored(group.id);
+    const changes = pending.adding.length + pending.removing.length + ignoredPending.adding.length + ignoredPending.removing.length;
     if (changes > 0) {
       const line = section.createDiv({ cls: "terminus-sidebar-notes-pending" });
       (0, import_obsidian26.setIcon)(line.createSpan({ cls: "terminus-meta-icon" }), "clock");
-      line.createSpan({ text: `${changes} ${changes === 1 ? "change goes" : "changes go"} to Claude with your next message` });
+      line.createSpan({ text: "Goes to Claude with your next message" });
     }
   }
   renderNote(section, group, path, state) {
+    if (isFolderEntry(path)) {
+      this.renderFolderEntry(section, group, path, state);
+      return;
+    }
     const file = this.app.vault.getAbstractFileByPath(path);
     const tab = state === "removing" ? null : this.plugin.groups.noteTab(group.id, path);
     const isMain = group.note === path;
@@ -26072,10 +26487,6 @@ var TerminusSidebarView = class extends import_obsidian26.ItemView {
     if (state) row.addClass(`is-${state}`);
     (0, import_obsidian26.setIcon)(row.createSpan({ cls: "terminus-sidebar-tab-icon" }), isMain ? "star" : "file-text");
     row.createSpan({ cls: "terminus-sidebar-terminal-name", text: file instanceof import_obsidian26.TFile ? file.basename : (0, import_terminus_node_bridge30.pathBasename)(path) });
-    if (isMain && file instanceof import_obsidian26.TFile) {
-      const status = noteStatus(this.plugin, file);
-      if (status) row.createSpan({ cls: `terminus-sidebar-note-status is-${isNoteStatus(status) ? status : "other"}`, text: status });
-    }
     if (state === "adding") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-adding", text: "adding" }), "Claude hears about it with your next message");
     else if (state === "removing") hint(row.createSpan({ cls: "terminus-sidebar-note-tag is-removing", text: "removing" }), "Claude is told it's gone with your next message");
     else if (!tab) hint(row.createSpan({ cls: "terminus-sidebar-note-tag", text: "not open" }), "Its tab is closed. It's still in the group, so Claude still knows it.");
@@ -26093,7 +26504,10 @@ ${path}` : path);
         );
       }
       m2.addItem((item) => item.setTitle("Remove from Terminus group").setIcon("x").onClick(remove));
-      if (tab) m2.addItem((item) => item.setTitle("Close tab (the note stays in the group)").setIcon("panel-top-close").onClick(() => tab.detach()));
+      m2.addItem(
+        (item) => item.setTitle("Tell Claude to ignore it").setIcon("ban").onClick(() => this.plugin.groupStore.ignore(group.id, [path]))
+      );
+      if (tab) m2.addItem((item) => item.setTitle("Close tab (the file stays in the group)").setIcon("panel-top-close").onClick(() => tab.detach()));
       m2.showAtMouseEvent(evt);
     };
     makeActivatable(row, open, menu);
@@ -26391,10 +26805,10 @@ ${path}` : path);
       var _a7;
       card.removeClass("is-note-drop-target");
       if ((_a7 = evt.dataTransfer) == null ? void 0 : _a7.types.includes(DRAG_TYPE)) return;
-      const files = draggedVaultFiles(this.app, evt);
-      if (files.length === 0) return;
+      const entries = draggedVaultItems(this.app, evt).map(itemEntry).filter((entry) => entry !== null);
+      if (entries.length === 0) return;
       evt.preventDefault();
-      this.plugin.groupStore.addNotes(groupId, files.map((f) => f.path));
+      this.plugin.groupStore.addNotes(groupId, entries);
     });
   }
   /**
@@ -26448,7 +26862,7 @@ ${path}` : path);
       const m2 = new TerminusMenu();
       if ((file == null ? void 0 : file.extension) === "md") {
         m2.addItem(
-          (item) => item.setTitle("Make this the group's note").setIcon("file-text").onClick(() => void linkNote(this.plugin, group.id, file))
+          (item) => item.setTitle("Make this the main note").setIcon("file-text").onClick(() => void linkNote(this.plugin, group.id, file))
         );
         m2.addSeparator();
       }
@@ -28167,8 +28581,8 @@ var BrowserDriver = class {
     const value = await this.evaluate("document.body ? document.body.innerText : ''");
     return typeof value === "string" ? value : "";
   }
-  async screenshot(shown) {
-    if (!shown) throw new DriverError("hidden", "The browser is behind another tab, so it can't be captured. Ask the user to bring it into view.");
+  async screenshot(shown2) {
+    if (!shown2) throw new DriverError("hidden", "The browser is behind another tab, so it can't be captured. Ask the user to bring it into view.");
     try {
       const png = await this.requirePage().capturePng(SCREENSHOT_TIMEOUT_MS);
       this.emit("Took", "a screenshot");
@@ -30211,19 +30625,19 @@ var AgentBrowserView = class extends import_obsidian28.ItemView {
   /** Shows or hides the agent's companion, as the toolbar toggle has it
    *  for every browser (see AgentBrowser.setCompanionShown). */
   renderCompanion() {
-    const shown = this.browser.companionShown;
-    this.contentEl.toggleClass("hides-companion", !shown);
-    if (!shown) {
+    const shown2 = this.browser.companionShown;
+    this.contentEl.toggleClass("hides-companion", !shown2);
+    if (!shown2) {
       this.editStops = [];
       window.clearTimeout(this.scanTimer);
       this.contentEl.removeClass("is-agent-scanning");
     }
     const button = this.companionButton;
     if (!button) return;
-    (0, import_obsidian28.setIcon)(button, shown ? "bot" : "bot-off");
-    button.toggleClass("is-active", !shown);
-    button.setAttr("aria-pressed", String(shown));
-    const label = shown ? "Agent's companion is shown: it acts out what an agent does here, goes where it's editing, and a scan line sweeps the page while it edits. Click to hide them" : "Agent's companion is hidden. Click to show it acting out what an agent does, where it's editing, and the scan line while it edits";
+    (0, import_obsidian28.setIcon)(button, shown2 ? "bot" : "bot-off");
+    button.toggleClass("is-active", !shown2);
+    button.setAttr("aria-pressed", String(shown2));
+    const label = shown2 ? "Agent's companion is shown: it acts out what an agent does here, goes where it's editing, and a scan line sweeps the page while it edits. Click to hide them" : "Agent's companion is hidden. Click to show it acting out what an agent does, where it's editing, and the scan line while it edits";
     button.setAttr("aria-label", label);
     (0, import_obsidian28.setTooltip)(button, label);
   }
@@ -30325,9 +30739,9 @@ var AgentBrowserView = class extends import_obsidian28.ItemView {
   }
   onFailLoad(event) {
     if (!event.isMainFrame || event.errorCode === ERR_ABORTED) return;
-    const shown = this.browser.displayUrl(event.validatedURL, this);
-    this.showNotice(`Couldn't open ${shown} (${event.errorDescription || event.errorCode}). Is the server running?`);
-    this.express("sad", { doing: "Couldn't open", target: shown });
+    const shown2 = this.browser.displayUrl(event.validatedURL, this);
+    this.showNotice(`Couldn't open ${shown2} (${event.errorDescription || event.errorCode}). Is the server running?`);
+    this.express("sad", { doing: "Couldn't open", target: shown2 });
   }
   /** A face from the agent's companion for a moment that matters (see AgentCursor). */
   express(expression, say) {
@@ -30390,11 +30804,11 @@ var AgentBrowserView = class extends import_obsidian28.ItemView {
     this.showingEdits = true;
     try {
       for (let stop = this.editStops.shift(); stop; stop = this.editStops.shift()) {
-        const shown = await this.showEdit(stop).catch((err) => {
+        const shown2 = await this.showEdit(stop).catch((err) => {
           console.error("Terminus: couldn't show the agent's edit", err);
           return false;
         });
-        if (shown) await new Promise((resolve) => window.setTimeout(resolve, EDIT_STOP_MS));
+        if (shown2) await new Promise((resolve) => window.setTimeout(resolve, EDIT_STOP_MS));
       }
     } finally {
       this.showingEdits = false;
@@ -30541,9 +30955,9 @@ var AgentBrowserView = class extends import_obsidian28.ItemView {
     (_h = this.ownerEl) == null ? void 0 : _h.setText(owner ? `Driven by ${owner}` : shared.length ? `Shared with ${shared.join(", ")}` : "");
     (_i3 = this.ownerEl) == null ? void 0 : _i3.toggle(Boolean(owner || shared.length));
     const url = (_j = this.state.url) != null ? _j : "";
-    const shown = this.browser.displayUrl(url, this);
-    (_k = this.urlEl) == null ? void 0 : _k.setText(shown);
-    if (this.urlEl) (0, import_obsidian28.setTooltip)(this.urlEl, this.registeredSiteId ? shown : url);
+    const shown2 = this.browser.displayUrl(url, this);
+    (_k = this.urlEl) == null ? void 0 : _k.setText(shown2);
+    if (this.urlEl) (0, import_obsidian28.setTooltip)(this.urlEl, this.registeredSiteId ? shown2 : url);
   }
 };
 function editLabel(target) {
@@ -30790,9 +31204,9 @@ var ExplorerNoteDots = class {
     const colours = multiAgent ? this.noteColours() : /* @__PURE__ */ new Map();
     const opened = multiAgent ? this.openedRing() : null;
     for (const explorer of this.explorerEls()) {
-      explorer.querySelectorAll(".nav-file-title[data-path]").forEach((row) => {
+      explorer.querySelectorAll(".nav-file-title[data-path], .nav-folder-title[data-path]").forEach((row) => {
         var _a7;
-        const path = (_a7 = row.dataset.path) != null ? _a7 : "";
+        const path = ((_a7 = row.dataset.path) != null ? _a7 : "") + (row.hasClass("nav-folder-title") ? "/" : "");
         const found = colours.get(path);
         if (found) decorate(row, found);
         else if (row.hasClass(NOTE_CLASS)) undecorate(row);
@@ -30885,14 +31299,15 @@ var GroupController = class {
     this.store.on("change", () => this.applyVisibility());
     plugin.registerEvent(
       workspace.on("file-menu", (menu, file, source, leaf) => {
-        if (!this.multiAgent || !(file instanceof import_obsidian30.TFile)) return;
-        addNoteMenuItems(menu, plugin, file, source === "tab-header" ? leaf : void 0);
+        if (!this.multiAgent) return;
+        if (file instanceof import_obsidian30.TFile) addNoteMenuItems(menu, plugin, file, source === "tab-header" ? leaf : void 0);
+        else if (file instanceof import_obsidian30.TFolder) addFolderMenuItems(menu, plugin, file);
       })
     );
     plugin.registerEvent(
       workspace.on("files-menu", (menu, files) => {
         if (!this.multiAgent) return;
-        addFilesMenuItems(menu, plugin, files.filter((f) => f instanceof import_obsidian30.TFile));
+        addFilesMenuItems(menu, plugin, files.filter((f) => f instanceof import_obsidian30.TFile || f instanceof import_obsidian30.TFolder));
       })
     );
     plugin.registerEvent(vault.on("rename", (file, oldPath) => this.store.noteMoved(oldPath, file.path)));
@@ -31073,8 +31488,12 @@ var GroupController = class {
   syncTabNotes() {
     if (!this.multiAgent) return;
     const { vault } = this.plugin.app;
-    const shown = notesShownInGroups(this.groupTabs(), (path) => vault.getAbstractFileByPath(path) instanceof import_obsidian30.TFile);
-    for (const [groupId, paths] of shown) this.store.addNotes(groupId, paths);
+    const shown2 = notesShownInGroups(this.groupTabs(), (path) => vault.getAbstractFileByPath(path) instanceof import_obsidian30.TFile);
+    for (const [groupId, paths] of shown2) {
+      const files = this.store.notesOf(groupId);
+      const ignored = this.store.ignoredOf(groupId);
+      this.store.addNotes(groupId, paths.filter((path) => !covers(files, path) && !isIgnored(path, files, ignored)));
+    }
   }
   /** Takes a note out of a group. Its tabs in that group stay open but
    *  leave the group, so the note doesn't rejoin the moment it's removed. */
@@ -31113,7 +31532,23 @@ var GroupController = class {
    *  edited that aren't its notes, most recent first (see claudeOpened). */
   claudeOpened(groupId) {
     const lists = this.terminalsIn(groupId).map((view) => view.claudeOpenedFiles);
-    return openedInGroup(lists, this.store.notesOf(groupId), /* @__PURE__ */ new Set());
+    const files = this.store.notesOf(groupId);
+    const ignored = this.store.ignoredOf(groupId);
+    return openedInGroup(lists, files, (path) => isIgnored(path, files, ignored));
+  }
+  /** For each of the group's ignored entries: whether a running session
+   *  has it in its conversation already (it read or edited it, or a file in
+   *  it, before it was ignored), and how many reads of it were refused. */
+  ignoredActivity(groupId) {
+    const views = this.terminalsIn(groupId);
+    const activity = /* @__PURE__ */ new Map();
+    for (const entry of this.store.ignoredOf(groupId)) {
+      activity.set(entry, {
+        alreadyRead: views.some((view) => view.openedPaths.some((path) => closestEntry([entry], path) !== null)),
+        refused: views.reduce((sum, view) => sum + view.refusedReadsOf(entry), 0)
+      });
+    }
+    return activity;
   }
   /** "×" on one: hidden in each of the group's sessions until it starts over. */
   hideOpened(groupId, path) {
@@ -31129,6 +31564,13 @@ var GroupController = class {
   pendingNotes(groupId) {
     const told = this.terminalsIn(groupId).map((view) => view.notesToldToClaude).filter((list) => list !== null);
     return pendingNoteChanges(this.store.notesOf(groupId), told);
+  }
+  /** Likewise for the files the group's sessions are to ignore: "ignoring"
+   *  while one hasn't been told, and a file let back in is listed until
+   *  every session has heard. */
+  pendingIgnored(groupId) {
+    const told = this.terminalsIn(groupId).map((view) => view.ignoredToldToClaude).filter((list) => list !== null);
+    return pendingNoteChanges(this.store.ignoredOf(groupId), told);
   }
   /** Selects the group a tab belongs to, if it's another one. */
   revealGroupOf(leaf) {
@@ -32807,8 +33249,8 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
-    new import_obsidian34.Setting(containerEl).setName("Tell Claude about a group's notes").setDesc(
-      "Each Claude session in a Terminus group is told which notes are in the group: the list when the session starts, and what changed with your next message. Paths only; Claude reads a note when it needs it."
+    new import_obsidian34.Setting(containerEl).setName("Tell Claude about a group's files").setDesc(
+      "Each Claude session in a Terminus group is told which files are in the group, and which ones you asked it to ignore: the lists when the session starts, and what changed with your next message. Paths only; Claude reads a file when it needs it."
     ).addToggle(
       (toggle) => toggle.setValue(multiAgent.tellClaudeGroupNotes).onChange(async (value) => {
         multiAgent.tellClaudeGroupNotes = value;
@@ -34848,8 +35290,8 @@ var AgentBrowser = class {
   }
   /** From any browser's toolbar: shows or hides the companion in all of
    *  them, and remembers it. */
-  async setCompanionShown(shown) {
-    this.plugin.settings.showBrowserCompanion = shown;
+  async setCompanionShown(shown2) {
+    this.plugin.settings.showBrowserCompanion = shown2;
     for (const view of this.views()) view.renderCompanion();
     await this.plugin.saveSettings();
   }
@@ -35281,8 +35723,8 @@ var AgentBrowser = class {
     var _a7;
     if (view == null ? void 0 : view.registeredSiteId) {
       const site = this.registry.get(view.registeredSiteId);
-      const shown = withoutQuery(url);
-      return site ? `${site.name} \xB7 ${safePath(shown)}` : shown;
+      const shown2 = withoutQuery(url);
+      return site ? `${site.name} \xB7 ${safePath(shown2)}` : shown2;
     }
     for (const view2 of this.views()) {
       for (const id of view2.servedSiteIds) {
@@ -36173,7 +36615,7 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     const withNotes = this.groupStore.list().filter((group) => group.notes.length > 0).length;
     if (withNotes === 0) return;
     new import_obsidian47.Notice(
-      `Terminus: Claude sessions in a Terminus group are now told the group's notes. ${withNotes === 1 ? "Your group has" : `${withNotes} of your groups have`} some, listed in the Terminus sidebar. Remove a note from a group to stop, or turn this off in Settings \u2192 Terminus.`,
+      `Terminus: Claude sessions in a Terminus group are now told the group's files. ${withNotes === 1 ? "Your group has" : `${withNotes} of your groups have`} some, listed in the Terminus sidebar. Remove a file from a group to stop, or turn this off in Settings \u2192 Terminus.`,
       15e3
     );
   }

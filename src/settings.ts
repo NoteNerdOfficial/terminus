@@ -466,9 +466,9 @@ export class TerminusSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Tell Claude about a group's notes")
+      .setName("Tell Claude about a group's files")
       .setDesc(
-        "Each Claude session in a Terminus group is told which notes are in the group: the list when the session starts, and what changed with your next message. Paths only; Claude reads a note when it needs it."
+        "Each Claude session in a Terminus group is told which files are in the group, and which ones you asked it to ignore: the lists when the session starts, and what changed with your next message. Paths only; Claude reads a file when it needs it."
       )
       .addToggle((toggle) =>
         toggle.setValue(multiAgent.tellClaudeGroupNotes).onChange(async (value) => {
