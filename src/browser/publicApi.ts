@@ -3,6 +3,7 @@ import type TerminusPlugin from "../main";
 import type { BrowserPlacement } from "./AgentBrowser";
 import { isAllowedBrowserUrl } from "./policy";
 import type { BrowserSite } from "./sites";
+import { type AgentLaunchSpec, planAgentLaunch } from "./agentLaunch";
 
 /** The workspace event Terminus fires once its API is ready, so a plugin
  *  that loaded first can register then. */
@@ -19,9 +20,11 @@ export const TERMINUS_API_READY_EVENT = "terminus:api-ready";
  *     const unregister = api.registerSite({ id: "my-preview", name: "My preview", open: async () => url });
  *     this.register(unregister);
  *   }
+ *
+ * Version 2 adds startAgents.
  */
 export interface TerminusApi {
-  readonly version: 1;
+  readonly version: 2;
   /** False when this Obsidian doesn't let plugins show the browser. */
   browserAvailable(): boolean;
   /**
@@ -35,11 +38,21 @@ export interface TerminusApi {
   /** Opens a registered site, or a page on this computer, in a Terminus
    *  browser tab, for the user. */
   openInBrowser(target: { siteId: string } | { url: string }, options?: { placement?: BrowserPlacement }): Promise<void>;
+  /**
+   * Starts Claude sessions for the user, in a new group with the given
+   * name, one terminal each, every one sent its first message once Claude
+   * is ready. They show in the sidebar and the agent inbox like any other.
+   * Arguments that bypass permission prompts are refused. Resolves with
+   * the group and each terminal's id.
+   */
+  startAgents(spec: AgentLaunchSpec): Promise<{ groupId: string; terminals: { name: string; id: string }[] }>;
+  /** Brings a terminal startAgents opened to the front, by its id. False when it's gone. */
+  showTerminal(id: string): Promise<boolean>;
 }
 
 export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
   return Object.freeze({
-    version: 1 as const,
+    version: 2 as const,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site: BrowserSite) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target: { siteId: string } | { url: string }, options?: { placement?: BrowserPlacement }) => {
@@ -52,6 +65,31 @@ export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
       } else {
         throw new Error("openInBrowser needs { siteId } or { url }");
       }
+    },
+    startAgents: async (spec: AgentLaunchSpec) => {
+      const plan = planAgentLaunch(spec);
+      const store = plugin.groupStore;
+      const group = store.create();
+      store.rename(group.id, plan.groupName);
+      if (plan.note && plugin.app.vault.getAbstractFileByPath(plan.note)) store.setNote(group.id, plan.note);
+      const terminals: { name: string; id: string }[] = [];
+      for (const agent of plan.agents) {
+        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color });
+        if (view) terminals.push({ name: agent.name, id: view.publicId });
+      }
+      if (terminals.length === 0) {
+        store.remove(group.id);
+        throw new Error("The terminals couldn't be opened");
+      }
+      await plugin.groups.selectGroup(group.id, false);
+      await plugin.revealSidebar(false);
+      return { groupId: group.id, terminals };
+    },
+    showTerminal: async (id: string) => {
+      const view = plugin.groups.terminals().find((t) => t.publicId === id);
+      if (!view) return false;
+      await plugin.groups.showTab(view.leaf);
+      return true;
     },
   });
 }

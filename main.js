@@ -517,8 +517,8 @@ var require_electron = __commonJS({
             reject(err instanceof Error ? err : new Error(String(err)));
           });
         }),
-        insertText: async (text) => {
-          await wc.insertText(text);
+        insertText: async (text2) => {
+          await wc.insertText(text2);
         },
         sendKeyEvent: (type, keyCode, modifiers) => wc.sendInputEvent({ type, keyCode, modifiers }),
         setBackgroundThrottling: (allowed) => wc.setBackgroundThrottling(allowed),
@@ -831,9 +831,9 @@ var TerminusMenu = class {
         if (item.icon) (0, import_obsidian.setIcon)(icon, item.icon);
         if (item.iconColor) icon.setCssProps({ "--terminus-menu-icon-color": item.iconColor });
       }
-      const text = row.createSpan({ cls: "terminus-menu-text" });
-      text.createSpan({ cls: "terminus-menu-title", text: item.title });
-      if (item.description) text.createSpan({ cls: "terminus-menu-description", text: item.description });
+      const text2 = row.createSpan({ cls: "terminus-menu-text" });
+      text2.createSpan({ cls: "terminus-menu-title", text: item.title });
+      if (item.description) text2.createSpan({ cls: "terminus-menu-description", text: item.description });
       if (item.checked) (0, import_obsidian.setIcon)(row.createSpan({ cls: "terminus-menu-check" }), "check");
       const index = this.rows.length;
       this.rows.push({ el: row, item });
@@ -2524,13 +2524,13 @@ ${transcript}`;
 function isFixSuggestion(value) {
   return typeof value === "object" && value !== null && typeof value.command === "string" && typeof value.description === "string";
 }
-function parseSuggestion(text) {
+function parseSuggestion(text2) {
   try {
-    const direct = JSON.parse(text);
+    const direct = JSON.parse(text2);
     if (isFixSuggestion(direct)) return direct;
   } catch (e) {
   }
-  const match = text.match(/\{[\s\S]*\}/);
+  const match = text2.match(/\{[\s\S]*\}/);
   const matchedText = match == null ? void 0 : match[0];
   if (matchedText !== void 0) {
     try {
@@ -15876,8 +15876,8 @@ function getShellIntegrationEnv(shellPath, pluginResourcesDir) {
 // src/server/diff.ts
 var import_terminus_node_bridge8 = __toESM(require_dist());
 async function readIfExists(filePath) {
-  const text = await (0, import_terminus_node_bridge8.readTextFileIfExists)(filePath);
-  return text === null ? { text: "", existed: false } : { text, existed: true };
+  const text2 = await (0, import_terminus_node_bridge8.readTextFileIfExists)(filePath);
+  return text2 === null ? { text: "", existed: false } : { text: text2, existed: true };
 }
 async function buildDiff(payload) {
   if (payload.tool_name === "Edit") {
@@ -15905,17 +15905,17 @@ async function buildDiff(payload) {
 // src/backlinks/breakage.ts
 var HEADING_RE = /^#{1,6}\s+(.+?)\s*$/gm;
 var BLOCK_ID_RE = /\^([a-zA-Z0-9-]+)\s*$/gm;
-function extractHeadings(text) {
+function extractHeadings(text2) {
   const headings = /* @__PURE__ */ new Set();
-  for (const m2 of text.matchAll(HEADING_RE)) {
+  for (const m2 of text2.matchAll(HEADING_RE)) {
     const heading2 = m2[1];
     if (heading2 !== void 0) headings.add(heading2.trim());
   }
   return headings;
 }
-function extractBlockIds(text) {
+function extractBlockIds(text2) {
   const ids = /* @__PURE__ */ new Set();
-  for (const m2 of text.matchAll(BLOCK_ID_RE)) {
+  for (const m2 of text2.matchAll(BLOCK_ID_RE)) {
     const id = m2[1];
     if (id !== void 0) ids.add(id);
   }
@@ -16142,13 +16142,13 @@ function parseOscNotification(ident, data) {
   }
   return null;
 }
-function clean(text) {
-  const printable = Array.from(text, (ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? " " : ch).join("");
+function clean(text2) {
+  const printable = Array.from(text2, (ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? " " : ch).join("");
   return printable.replace(/\s+/g, " ").trim().slice(0, MAX_OSC_TEXT);
 }
-function previewText(text, max = 160) {
-  if (!text) return null;
-  const flat = text.replace(/```[\s\S]*?```/g, " ").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
+function previewText(text2, max = 160) {
+  if (!text2) return null;
+  const flat = text2.replace(/```[\s\S]*?```/g, " ").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
   if (!flat) return null;
   return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
 }
@@ -16429,8 +16429,8 @@ var FILE_URL_PATTERN = /file:\/\/[^\s<>"'`]+/gi;
 var WIKILINK_PATTERN = /\[\[([^[\]|#\n]+)(#[^[\]|\n]*)?(?:\|[^[\]\n]*)?\]\]/g;
 var MARKDOWN_TARGET_PATTERN = /\]\((<[^>\n]+>|[^()\s][^()\n]*?)\)/g;
 var MAX_SPACED_WORDS = 8;
-function trimTrailingPunctuation(text) {
-  let result = text;
+function trimTrailingPunctuation(text2) {
+  let result = text2;
   for (; ; ) {
     const last = result[result.length - 1];
     if (!last) break;
@@ -16511,29 +16511,29 @@ function fileUrlToPath(raw) {
   }
   return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
 }
-function codePointBefore(text, index) {
+function codePointBefore(text2, index) {
   if (index <= 0) return "";
-  const low = text.charCodeAt(index - 1);
+  const low = text2.charCodeAt(index - 1);
   if (index >= 2 && low >= 56320 && low <= 57343) {
-    const high = text.charCodeAt(index - 2);
-    if (high >= 55296 && high <= 56319) return text.slice(index - 2, index);
+    const high = text2.charCodeAt(index - 2);
+    if (high >= 55296 && high <= 56319) return text2.slice(index - 2, index);
   }
-  return text.slice(index - 1, index);
+  return text2.slice(index - 1, index);
 }
-function growOverSpaces(text, start, end, deps) {
+function growOverSpaces(text2, start, end, deps) {
   let best = null;
   let pos = start;
   for (let words = 0; words < MAX_SPACED_WORDS; words++) {
-    if (text[pos - 1] !== " ") break;
+    if (text2[pos - 1] !== " ") break;
     let wordStart = pos - 1;
     for (; ; ) {
-      const back = codePointBefore(text, wordStart);
+      const back = codePointBefore(text2, wordStart);
       if (!back || !WORD_CHAR.test(back)) break;
       wordStart -= back.length;
     }
     if (wordStart === pos - 1) break;
     pos = wordStart;
-    const { path } = splitLineSuffix(text.slice(pos, end));
+    const { path } = splitLineSuffix(text2.slice(pos, end));
     const absolute = resolvePrintedPath(path, deps, true);
     if (absolute) best = { start: pos, absolute };
   }
@@ -16542,7 +16542,7 @@ function growOverSpaces(text, start, end, deps) {
 function overlaps(claimed, start, end) {
   return claimed.some(([from, to]) => start < to && end > from);
 }
-function findLinkTargets(text, deps) {
+function findLinkTargets(text2, deps) {
   var _a7, _b;
   const targets = [];
   const claimed = [];
@@ -16551,7 +16551,7 @@ function findLinkTargets(text, deps) {
     targets.push(target);
   };
   WIKILINK_PATTERN.lastIndex = 0;
-  for (let match = WIKILINK_PATTERN.exec(text); match; match = WIKILINK_PATTERN.exec(text)) {
+  for (let match = WIKILINK_PATTERN.exec(text2); match; match = WIKILINK_PATTERN.exec(text2)) {
     const linkpath = (_a7 = match[1]) == null ? void 0 : _a7.trim();
     if (!linkpath) continue;
     const vaultPath = deps.resolveWikilink(linkpath);
@@ -16560,21 +16560,21 @@ function findLinkTargets(text, deps) {
     claim({ kind: "file", index: match.index, text: match[0], absolute: (0, import_terminus_node_bridge11.pathJoin)(deps.vaultRoot, vaultPath), subpath });
   }
   URL_PATTERN.lastIndex = 0;
-  for (let match = URL_PATTERN.exec(text); match; match = URL_PATTERN.exec(text)) {
+  for (let match = URL_PATTERN.exec(text2); match; match = URL_PATTERN.exec(text2)) {
     const matched = trimTrailingPunctuation(match[0]);
     if (!matched || overlaps(claimed, match.index, match.index + matched.length)) continue;
     const href = matched.startsWith("www.") ? `https://${matched}` : matched;
     claim({ kind: "url", index: match.index, text: matched, href });
   }
   FILE_URL_PATTERN.lastIndex = 0;
-  for (let match = FILE_URL_PATTERN.exec(text); match; match = FILE_URL_PATTERN.exec(text)) {
+  for (let match = FILE_URL_PATTERN.exec(text2); match; match = FILE_URL_PATTERN.exec(text2)) {
     const matched = trimTrailingPunctuation(match[0]);
     if (!matched || overlaps(claimed, match.index, match.index + matched.length)) continue;
     const path = fileUrlToPath(matched);
     if (path && deps.exists(path)) claim({ kind: "file", index: match.index, text: matched, absolute: path });
   }
   MARKDOWN_TARGET_PATTERN.lastIndex = 0;
-  for (let match = MARKDOWN_TARGET_PATTERN.exec(text); match; match = MARKDOWN_TARGET_PATTERN.exec(text)) {
+  for (let match = MARKDOWN_TARGET_PATTERN.exec(text2); match; match = MARKDOWN_TARGET_PATTERN.exec(text2)) {
     const raw = (_b = match[1]) != null ? _b : "";
     const index = match.index + 2;
     if (overlaps(claimed, index, index + raw.length)) continue;
@@ -16588,21 +16588,21 @@ function findLinkTargets(text, deps) {
     if (absolute) claim({ kind: "file", index, text: raw, absolute, line, subpath: subpath && decodePercent(subpath) });
   }
   PATH_PATTERN.lastIndex = 0;
-  for (let match = PATH_PATTERN.exec(text); match; match = PATH_PATTERN.exec(text)) {
+  for (let match = PATH_PATTERN.exec(text2); match; match = PATH_PATTERN.exec(text2)) {
     const matched = trimTrailingPunctuation(match[0]);
     if (!matched) continue;
     const end = match.index + matched.length;
     const start = matched.startsWith("@") ? match.index + 1 : match.index;
     if (overlaps(claimed, start, end)) continue;
-    const { path, line } = splitLineSuffix(text.slice(start, end));
-    const grown = growOverSpaces(text, start, end, deps);
+    const { path, line } = splitLineSuffix(text2.slice(start, end));
+    const grown = growOverSpaces(text2, start, end, deps);
     if (grown && !overlaps(claimed, grown.start, end)) {
-      const from = text[grown.start] === "@" ? grown.start + 1 : grown.start;
-      claim({ kind: "file", index: from, text: text.slice(from, end), absolute: grown.absolute, line });
+      const from = text2[grown.start] === "@" ? grown.start + 1 : grown.start;
+      claim({ kind: "file", index: from, text: text2.slice(from, end), absolute: grown.absolute, line });
       continue;
     }
     const absolute = resolvePrintedPath(path, deps);
-    if (absolute) claim({ kind: "file", index: start, text: text.slice(start, end), absolute, line });
+    if (absolute) claim({ kind: "file", index: start, text: text2.slice(start, end), absolute, line });
   }
   return targets.sort((a, b3) => a.index - b3.index);
 }
@@ -16622,7 +16622,7 @@ function readLogicalLine(term, bufferLineNumber) {
     endRow++;
   }
   const cols = term.cols;
-  let text = "";
+  let text2 = "";
   const firstCell = [];
   const lastCell = [];
   let cell;
@@ -16640,10 +16640,10 @@ function readLogicalLine(term, bufferLineNumber) {
         firstCell.push(rowOffset + x);
         lastCell.push(rowOffset + x + width - 1);
       }
-      text += chars;
+      text2 += chars;
     }
   }
-  return { text, startRow, firstCell, lastCell };
+  return { text: text2, startRow, firstCell, lastCell };
 }
 function toBufferRange(logical, cols, index, length) {
   const first = logical.firstCell[index];
@@ -16760,9 +16760,9 @@ function toCandidate(ctx, target) {
     open: (systemBrowser) => void openPathTarget(ctx, file, systemBrowser)
   };
 }
-function findCandidates(ctx, text) {
+function findCandidates(ctx, text2) {
   const deps = resolverDeps(ctx);
-  return findLinkTargets(text, deps).map((target) => toCandidate(ctx, target));
+  return findLinkTargets(text2, deps).map((target) => toCandidate(ctx, target));
 }
 var LinkTooltip = class {
   constructor(term) {
@@ -17416,19 +17416,19 @@ function titleFromPrompt(prompt) {
   var _a7, _b, _c2;
   const firstLine = (_b = (_a7 = prompt.trim().split("\n")[0]) == null ? void 0 : _a7.trim()) != null ? _b : "";
   if (!firstLine || firstLine.startsWith("/")) return null;
-  let text = ((_c2 = firstLine.split(/(?<=[.?!])\s/)[0]) != null ? _c2 : firstLine).replace(/[.?!:;,]+$/, "");
-  let lower = text.toLowerCase();
+  let text2 = ((_c2 = firstLine.split(/(?<=[.?!])\s/)[0]) != null ? _c2 : firstLine).replace(/[.?!:;,]+$/, "");
+  let lower = text2.toLowerCase();
   for (let changed = true; changed; ) {
     changed = false;
     for (const filler of FILLER) {
       if (lower === filler || lower.startsWith(filler + " ") || lower.startsWith(filler + ",")) {
-        text = text.slice(filler.length).replace(/^[\s,]+/, "");
-        lower = text.toLowerCase();
+        text2 = text2.slice(filler.length).replace(/^[\s,]+/, "");
+        lower = text2.toLowerCase();
         changed = true;
       }
     }
   }
-  const words = text.split(/\s+/).filter((w2) => w2 && !/[/\\]|^@|^https?:|\.\w{1,5}$/.test(w2)).filter((w2, i8) => !(i8 > 0 && /^(the|a|an)$/i.test(w2)));
+  const words = text2.split(/\s+/).filter((w2) => w2 && !/[/\\]|^@|^https?:|\.\w{1,5}$/.test(w2)).filter((w2, i8) => !(i8 > 0 && /^(the|a|an)$/i.test(w2)));
   const detail = /^(in|on|for|from|to|with|at|so|because|using|via)$/i;
   const kept = [];
   for (const word of words) {
@@ -17441,9 +17441,9 @@ function titleFromPrompt(prompt) {
 function titleFromClaude(title) {
   var _a7;
   const match = /^\s*([^\p{L}\p{N}\s\p{ASCII}])\s+(.+)$/u.exec(title);
-  const text = (_a7 = match == null ? void 0 : match[2]) == null ? void 0 : _a7.trim();
-  if (!text || /^claude code$/i.test(text)) return null;
-  return finish(text, false);
+  const text2 = (_a7 = match == null ? void 0 : match[2]) == null ? void 0 : _a7.trim();
+  if (!text2 || /^claude code$/i.test(text2)) return null;
+  return finish(text2, false);
 }
 var UNNAMING_COMMANDS = /* @__PURE__ */ new Set(["claude", "cd", "ls", "ll", "clear", "cat", "less", "more", "man", "exit", "history", "pwd", "echo", "open"]);
 function titleFromCommand(commandLine) {
@@ -18694,10 +18694,10 @@ async function provisionSkill(vaultBasePath, enabled, browser, proactive, maxHel
 
 // src/groups/draggedFiles.ts
 var import_obsidian11 = require("obsidian");
-function parseObsidianFileUri(text) {
-  if (!text.startsWith("obsidian://open?")) return null;
+function parseObsidianFileUri(text2) {
+  if (!text2.startsWith("obsidian://open?")) return null;
   try {
-    return new URL(text).searchParams.get("file");
+    return new URL(text2).searchParams.get("file");
   } catch (e) {
     return null;
   }
@@ -18726,9 +18726,9 @@ function draggedVaultFiles(app, evt) {
   if ((draggable == null ? void 0 : draggable.type) === "files" && Array.isArray(draggable.files)) {
     return draggable.files.filter((f) => f instanceof import_obsidian11.TFile);
   }
-  const text = (_c2 = (_b = evt.dataTransfer) == null ? void 0 : _b.getData("text/plain")) != null ? _c2 : "";
+  const text2 = (_c2 = (_b = evt.dataTransfer) == null ? void 0 : _b.getData("text/plain")) != null ? _c2 : "";
   const files = [];
-  for (const line of text.split("\n")) {
+  for (const line of text2.split("\n")) {
     const path = parseObsidianFileUri(line.trim());
     if (!path) continue;
     const found = (_d = app.vault.getAbstractFileByPath(path)) != null ? _d : app.metadataCache.getFirstLinkpathDest(path, "");
@@ -18892,15 +18892,18 @@ function resolveMonospaceFontStack() {
   const fallback = "Menlo, Monaco, Consolas, monospace";
   return resolved ? `${resolved}, ${fallback}` : fallback;
 }
+function submitDelay(prompt) {
+  return Math.min(2e3, 250 + Math.round(prompt.length / 4));
+}
 function shellQuoteIfNeeded(path) {
   if (!/[\s'"$`\\!*?[\](){}<>|;&~]/.test(path)) return path;
   return `'${path.replace(/'/g, `'\\''`)}'`;
 }
-function middleTruncate(text, max = 26) {
-  if (text.length <= max) return text;
+function middleTruncate(text2, max = 26) {
+  if (text2.length <= max) return text2;
   const head = Math.ceil((max - 1) / 2);
   const tail = Math.floor((max - 1) / 2);
-  return `${text.slice(0, head)}\u2026${text.slice(text.length - tail)}`;
+  return `${text2.slice(0, head)}\u2026${text2.slice(text2.length - tail)}`;
 }
 function getOsFilePath(file) {
   var _a7;
@@ -19151,14 +19154,14 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       xtermContainer,
       getVaultBasePath: () => this.plugin.getVaultBasePath(),
       getInsertFormat: () => this.plugin.settings.wikiLinkInsertFormat,
-      onInsert: (text, file) => {
+      onInsert: (text2, file) => {
         var _a8;
-        (_a8 = this.pty) == null ? void 0 : _a8.write(text);
+        (_a8 = this.pty) == null ? void 0 : _a8.write(text2);
         this.offerNotes([file.path]);
       },
-      onPassthrough: (text) => {
+      onPassthrough: (text2) => {
         var _a8;
-        return (_a8 = this.pty) == null ? void 0 : _a8.write(text);
+        return (_a8 = this.pty) == null ? void 0 : _a8.write(text2);
       }
     });
     this.term.onData((data) => {
@@ -19782,9 +19785,9 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
    * bracketed paste would collapse to "[Pasted text]" (both checked against
    * 2.1.296, up to 60 lines).
    */
-  typeIntoInput(text) {
+  typeIntoInput(text2) {
     if (!this.pty) return false;
-    this.pty.write(text.replace(/\r/g, ""));
+    this.pty.write(text2.replace(/\r/g, ""));
     return true;
   }
   /** Presses Enter in the terminal: submits what's in Claude's input line.
@@ -19807,7 +19810,11 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
     this.submitPendingPrompt = false;
     window.setTimeout(() => {
       if (!this.typeIntoInput(prompt) || !submit) return;
-      window.setTimeout(() => this.submitInput(), 250);
+      window.setTimeout(() => this.submitInput(), submitDelay(prompt));
+      window.setTimeout(() => {
+        const session = this.plugin.agentSessionStore.get(this.token);
+        if (session && session.status === "idle" && session.turnStartedAt === null && session.lastTurnEndedAt === null) this.submitInput();
+      }, submitDelay(prompt) + 3e3);
     }, 300);
   }
   /** The id the agent API shows for this terminal ("t3"). Not a secret,
@@ -19826,9 +19833,9 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
     for (let i8 = 0; i8 < buffer.length; i8++) {
       const line = buffer.getLine(i8);
       if (!line) continue;
-      const text = line.translateToString(true);
-      if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
-      else lines.push(text);
+      const text2 = line.translateToString(true);
+      if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text2;
+      else lines.push(text2);
     }
     return lines;
   }
@@ -19918,10 +19925,10 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       this.offerNotes(dragged.map(itemEntry).filter((entry) => entry !== null));
       return;
     }
-    const text = dataTransfer.getData("text/plain").trim();
-    if (!text) return;
-    const uriPath = parseObsidianFileUri(text);
-    const vaultPath = uriPath != null ? uriPath : text;
+    const text2 = dataTransfer.getData("text/plain").trim();
+    if (!text2) return;
+    const uriPath = parseObsidianFileUri(text2);
+    const vaultPath = uriPath != null ? uriPath : text2;
     const resolved = (_c2 = this.app.vault.getAbstractFileByPath(vaultPath)) != null ? _c2 : this.app.metadataCache.getFirstLinkpathDest(vaultPath, "");
     if (resolved) {
       (_d = this.pty) == null ? void 0 : _d.write(shellQuoteIfNeeded((0, import_terminus_node_bridge18.pathJoin)(this.plugin.getVaultBasePath(), resolved.path)));
@@ -19931,7 +19938,7 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       new import_obsidian13.Notice(`Terminus: couldn't resolve the dragged file (${uriPath}) to a path in this vault.`);
       return;
     }
-    (_e4 = this.pty) == null ? void 0 : _e4.write(shellQuoteIfNeeded(text));
+    (_e4 = this.pty) == null ? void 0 : _e4.write(shellQuoteIfNeeded(text2));
   }
   async onClose() {
     var _a7, _b, _c2, _d, _e4, _f, _g, _h, _i3, _j, _k, _l2;
@@ -20089,7 +20096,7 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
     }
     const savedQueue = typedState == null ? void 0 : typedState.steerQueue;
     if (Array.isArray(savedQueue) && this.plugin.steerQueue.listFor(this.token).length === 0) {
-      this.plugin.steerQueue.restore(this.token, savedQueue.filter((text) => typeof text === "string"));
+      this.plugin.steerQueue.restore(this.token, savedQueue.filter((text2) => typeof text2 === "string"));
     }
     this.agentDepthValue = Math.max(this.agentDepthValue, savedDepth(typedState == null ? void 0 : typedState.agentDepth));
     if (typeof (typedState == null ? void 0 : typedState.groupId) === "string" && this.plugin.groupStore.get(typedState.groupId)) {
@@ -20178,7 +20185,7 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
       }
     });
     this.pty.on("data", (chunk) => this.writeToTerminal((0, import_terminus_node_bridge18.bufferToBytes)(chunk)));
-    this.pty.on("stderr", (text) => new import_obsidian13.Notice(`Terminus: ${text.trim()}`));
+    this.pty.on("stderr", (text2) => new import_obsidian13.Notice(`Terminus: ${text2.trim()}`));
     this.pty.on("error", (err) => new import_obsidian13.Notice(`Terminus: PTY error: ${errorMessage2(err)}`));
     this.pty.on("exit", ({ code }) => {
       this.writeToTerminal(`\r
@@ -20417,16 +20424,16 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
 };
 var MAX_REVIEWABLE_CHARS = 2 * 1024 * 1024;
 async function readReviewableText(filePath) {
-  let text;
+  let text2;
   try {
-    text = await (0, import_terminus_node_bridge18.readTextFileIfExists)(filePath);
+    text2 = await (0, import_terminus_node_bridge18.readTextFileIfExists)(filePath);
   } catch (e) {
     return void 0;
   }
-  if (text === null) return null;
-  if (text.includes("\0")) return void 0;
-  if (text.length > MAX_REVIEWABLE_CHARS) return void 0;
-  return text;
+  if (text2 === null) return null;
+  if (text2.includes("\0")) return void 0;
+  if (text2.length > MAX_REVIEWABLE_CHARS) return void 0;
+  return text2;
 }
 function sessionIdentity(payload) {
   if (!payload) return {};
@@ -21280,8 +21287,8 @@ function buildDiffLines(oldText, newText) {
   const parts = diffLines(oldText, newText);
   const lines = [];
   let lineNumber = 1;
-  const pushWholeLines = (text, marker, emphasis) => {
-    for (const lineText of splitLines(text)) {
+  const pushWholeLines = (text2, marker, emphasis) => {
+    for (const lineText of splitLines(text2)) {
       lines.push({ lineNumber: lineNumber++, marker, segments: [{ text: lineText, emphasis }] });
     }
   };
@@ -21439,9 +21446,9 @@ var inlineDiffDecorations = import_view.EditorView.decorations.compute([inlineDi
   return buildDecorations(state, overlay);
 });
 var RemovedGhostWidget = class extends import_view.WidgetType {
-  constructor(text) {
+  constructor(text2) {
     super();
-    this.text = text;
+    this.text = text2;
   }
   toDOM() {
     return createSpan({ cls: "terminus-inline-diff-remove-line", text: this.text });
@@ -21645,9 +21652,9 @@ function changesStartedByAnother(changes, token) {
 function diffBaselines(change) {
   const baselines = [{ label: "Original", text: change.diff.oldText }];
   for (const contributor of change.contributors.slice(1)) {
-    const text = contributor.before;
-    if (text === void 0 || text === change.diff.oldText) continue;
-    baselines.push({ label: `Before ${contributor.label}'s edits`, text });
+    const text2 = contributor.before;
+    if (text2 === void 0 || text2 === change.diff.oldText) continue;
+    baselines.push({ label: `Before ${contributor.label}'s edits`, text: text2 });
   }
   return baselines;
 }
@@ -21816,14 +21823,14 @@ function buildHunkSides(oldValue, newValue) {
     return { oldLines, newLines };
   }
   return {
-    oldLines: oldRaw.map((text) => ({ text, segments: [{ text, emphasis: true }] })),
-    newLines: newRaw.map((text) => ({ text, segments: [{ text, emphasis: true }] }))
+    oldLines: oldRaw.map((text2) => ({ text: text2, segments: [{ text: text2, emphasis: true }] })),
+    newLines: newRaw.map((text2) => ({ text: text2, segments: [{ text: text2, emphasis: true }] }))
   };
 }
 function renderContextBlock(container, lines, oldStart, newStart) {
-  const asCell = (text) => ({ text, segments: [{ text, emphasis: false }] });
-  const renderContextRow = (target, text, oldLineNumber, newLineNumber) => {
-    const cell = asCell(text);
+  const asCell = (text2) => ({ text: text2, segments: [{ text: text2, emphasis: false }] });
+  const renderContextRow = (target, text2, oldLineNumber, newLineNumber) => {
+    const cell = asCell(text2);
     renderSplitRow(target, {
       oldLineNumber,
       newLineNumber,
@@ -21835,23 +21842,23 @@ function renderContextBlock(container, lines, oldStart, newStart) {
   };
   const hiddenCount = lines.length - EDGE * 2;
   if (hiddenCount < MIN_HIDDEN_TO_TRUNCATE) {
-    lines.forEach((text, i8) => renderContextRow(container, text, oldStart + i8, newStart + i8));
+    lines.forEach((text2, i8) => renderContextRow(container, text2, oldStart + i8, newStart + i8));
     return;
   }
-  lines.slice(0, EDGE).forEach((text, i8) => renderContextRow(container, text, oldStart + i8, newStart + i8));
+  lines.slice(0, EDGE).forEach((text2, i8) => renderContextRow(container, text2, oldStart + i8, newStart + i8));
   const divider = container.createDiv({ cls: "terminus-split-diff-truncate-divider" });
   const label = () => `\u22EF ${hiddenCount} unchanged ${hiddenCount === 1 ? "line" : "lines"} \u22EF`;
   const btn = divider.createEl("button", { text: label(), cls: "terminus-split-diff-untruncate" });
   const hiddenContainer = container.createDiv({ cls: "terminus-split-diff-hidden-block" });
   hiddenContainer.hide();
-  lines.slice(EDGE, lines.length - EDGE).forEach((text, i8) => renderContextRow(hiddenContainer, text, oldStart + EDGE + i8, newStart + EDGE + i8));
+  lines.slice(EDGE, lines.length - EDGE).forEach((text2, i8) => renderContextRow(hiddenContainer, text2, oldStart + EDGE + i8, newStart + EDGE + i8));
   let expanded = false;
   btn.addEventListener("click", () => {
     expanded = !expanded;
     hiddenContainer.toggle(expanded);
     btn.setText(expanded ? "\u25B2 Hide unchanged lines" : label());
   });
-  lines.slice(lines.length - EDGE).forEach((text, i8) => renderContextRow(container, text, oldStart + lines.length - EDGE + i8, newStart + lines.length - EDGE + i8));
+  lines.slice(lines.length - EDGE).forEach((text2, i8) => renderContextRow(container, text2, oldStart + lines.length - EDGE + i8, newStart + lines.length - EDGE + i8));
 }
 function renderHunkControls(container, hunk, change, app, store, comments, lines, actionable = true) {
   const bar = container.createDiv({ cls: "terminus-inline-diff-controls terminus-split-diff-hunk-controls" });
@@ -22174,10 +22181,10 @@ function groupIcon(parent, color) {
   (0, import_obsidian19.setIcon)(el2, "folder");
   return el2;
 }
-function iconLabel(parent, icon, text, cls) {
+function iconLabel(parent, icon, text2, cls) {
   const el2 = parent.createSpan({ cls });
   (0, import_obsidian19.setIcon)(el2.createSpan({ cls: "terminus-meta-icon" }), icon);
-  el2.createSpan({ text });
+  el2.createSpan({ text: text2 });
   return el2;
 }
 function makeActivatable(row, activate, menu) {
@@ -22247,14 +22254,14 @@ function renderChangeRow(ctx, list, change, stats, opts = {}) {
     const folder = outside ? change.diff.filePath : relativePath.split("/").slice(0, -1).join("/");
     if (folder && !opts.hideFolder) info.createDiv({ cls: "terminus-pending-path", text: outside ? folder : `${folder}/`, attr: { title: change.diff.filePath } });
   }
-  const warning = (cls, text) => {
+  const warning = (cls, text2) => {
     if (!inbox) {
-      info.createDiv({ cls, text: `\u26A0 ${text}` });
+      info.createDiv({ cls, text: `\u26A0 ${text2}` });
       return;
     }
     const el2 = info.createDiv({ cls: `${cls} terminus-pending-warning` });
     (0, import_obsidian20.setIcon)(el2.createSpan({ cls: "terminus-meta-icon" }), "alert-triangle");
-    el2.createSpan({ text });
+    el2.createSpan({ text: text2 });
   };
   if (inbox && opts.alsoEditedBy && opts.alsoEditedBy.length > 0) {
     const el2 = info.createDiv({ cls: "terminus-pending-coeditors" });
@@ -22743,8 +22750,8 @@ var ReviewBook = class {
   }
   add(input) {
     var _a7, _b, _c2;
-    const text = cleanText(input.text);
-    if (!text && input.intent !== "keep") throw new Error("A comment needs some text");
+    const text2 = cleanText(input.text);
+    if (!text2 && input.intent !== "keep") throw new Error("A comment needs some text");
     if (this.notes.size >= MAX_NOTES) throw new Error(`There are already ${MAX_NOTES} review notes; clear some first`);
     const at3 = this.now();
     const note = {
@@ -22757,7 +22764,7 @@ var ReviewBook = class {
       element: input.element,
       intent: input.intent,
       status: "open",
-      thread: text ? [{ by: "user", text, at: at3 }] : [],
+      thread: text2 ? [{ by: "user", text: text2, at: at3 }] : [],
       screenshotPath: input.screenshotPath,
       sentTo: null,
       anchor: (_a7 = input.anchor) != null ? _a7 : null,
@@ -22783,9 +22790,9 @@ var ReviewBook = class {
     return [...this.notes.values()].sort((a, b3) => a.createdAt - b3.createdAt || idNumber(a.id) - idNumber(b3.id));
   }
   /** Changes what the user wrote, while it hasn't been sent. */
-  edit(id, text, intent) {
+  edit(id, text2, intent) {
     const note = this.require(id);
-    const clean2 = cleanText(text);
+    const clean2 = cleanText(text2);
     if (!clean2 && intent !== "keep") throw new Error("A comment needs some text");
     if (note.status !== "open") throw new Error("Only a comment that hasn't been sent can be edited");
     const last = note.thread[note.thread.length - 1];
@@ -22815,9 +22822,9 @@ var ReviewBook = class {
    * so the pin finds it straight away next time. Not a change anyone needs
    * telling about, so nothing listening hears of it.
    */
-  retext(id, text) {
+  retext(id, text2) {
     const note = this.notes.get(id);
-    if (note == null ? void 0 : note.place) note.place = { ...note.place, text };
+    if (note == null ? void 0 : note.place) note.place = { ...note.place, text: text2 };
   }
   /** Notes on pages built from this file, or from any file in this folder. */
   fromSource(path) {
@@ -22881,10 +22888,10 @@ var ReviewBook = class {
     }
   }
   /** The agent's answer: `fixed` when it changed something for the user to check. */
-  reply(id, text, who, fixed) {
+  reply(id, text2, who, fixed) {
     const note = this.require(id);
     if (note.intent === "keep") throw new Error(`${id} is a Keep: it asks you to leave the element alone, so there's nothing to answer`);
-    const clean2 = cleanText(text);
+    const clean2 = cleanText(text2);
     if (!clean2) throw new Error("A reply needs some text");
     if (note.status === "resolved") throw new Error(`${id} is already done`);
     note.thread.push({ by: "agent", who, text: clean2, at: this.now() });
@@ -22942,9 +22949,9 @@ var ReviewBook = class {
     return this.touch(note);
   }
   /** The user isn't: back to open with what they said added, to send again. */
-  followUp(id, text) {
+  followUp(id, text2) {
     const note = this.require(id);
-    const clean2 = cleanText(text);
+    const clean2 = cleanText(text2);
     if (!clean2) throw new Error("A follow-up needs some text");
     note.thread.push({ by: "user", text: clean2, at: this.now() });
     note.status = "open";
@@ -23001,19 +23008,19 @@ function siteOfPageKey(key) {
 function idNumber(id) {
   return Number(id.slice(1)) || 0;
 }
-function cleanText(text) {
-  return text.replace(/\r\n?/g, "\n").trim().slice(0, MAX_NOTE_LENGTH);
+function cleanText(text2) {
+  return text2.replace(/\r\n?/g, "\n").trim().slice(0, MAX_NOTE_LENGTH);
 }
-function inline(text, max = 160) {
-  const flat = text.replace(/\s+/g, " ").trim();
+function inline(text2, max = 160) {
+  const flat = text2.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
 }
-function inlineCode(text) {
+function inlineCode(text2) {
   var _a7;
-  const longest = Math.max(0, ...((_a7 = text.match(/`+/g)) != null ? _a7 : []).map((run) => run.length));
+  const longest = Math.max(0, ...((_a7 = text2.match(/`+/g)) != null ? _a7 : []).map((run) => run.length));
   const fence = "`".repeat(longest + 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
-  return `${fence}${pad}${text}${pad}${fence}`;
+  const pad = text2.startsWith("`") || text2.endsWith("`") ? " " : "";
+  return `${fence}${pad}${text2}${pad}${fence}`;
 }
 function elementLabel(element) {
   const name = element.name || element.text;
@@ -23320,8 +23327,8 @@ var NoteReview = class {
     showButtons();
     const item = () => {
       var _a8, _b2;
-      const text = fields.text();
-      if (text === null || token === null) {
+      const text2 = fields.text();
+      if (text2 === null || token === null) {
         fields.textarea.focus();
         return null;
       }
@@ -23332,7 +23339,7 @@ var NoteReview = class {
         oldLines: null,
         newLines: selection.lines,
         excerpt: selection.text,
-        comment: text,
+        comment: text2,
         rejected: false,
         intent: fields.intent()
       };
@@ -23364,8 +23371,8 @@ var NoteReview = class {
       this.close();
     };
     const startNew = () => {
-      const text = fields.text();
-      if (text === null) {
+      const text2 = fields.text();
+      if (text2 === null) {
         fields.textarea.focus();
         return;
       }
@@ -23379,11 +23386,11 @@ var NoteReview = class {
         oldLines: null,
         newLines: selection.lines,
         excerpt: selection.text,
-        comment: text,
+        comment: text2,
         rejected: false,
         intent
       };
-      if (intent === "keep") this.plugin.noteKeeps.add({ filePath: selection.filePath, text: selection.text, line: selection.lines.start, reason: text });
+      if (intent === "keep") this.plugin.noteKeeps.add({ filePath: selection.filePath, text: selection.text, line: selection.lines.start, reason: text2 });
       const prompt = composeFeedbackPrompt([draft], () => selection.shownPath);
       this.close();
       void this.plugin.startClaudeWith(prompt, `Review \xB7 ${(0, import_terminus_node_bridge27.pathBasename)(selection.shownPath)}`).then((terminal) => {
@@ -23400,8 +23407,8 @@ var NoteReview = class {
   }
   readSelection(editor, view) {
     const file = view.file;
-    const text = editor.getSelection();
-    if (!file || !text.trim()) return null;
+    const text2 = editor.getSelection();
+    if (!file || !text2.trim()) return null;
     const from = editor.getCursor("from");
     const to = editor.getCursor("to");
     const endLine = to.ch === 0 && to.line > from.line ? to.line - 1 : to.line;
@@ -23409,7 +23416,7 @@ var NoteReview = class {
       filePath: (0, import_terminus_node_bridge27.pathJoin)(this.plugin.getVaultBasePath(), file.path),
       shownPath: file.path,
       lines: { start: from.line + 1, end: endLine + 1 },
-      text
+      text: text2
     };
   }
   /**
@@ -23821,13 +23828,13 @@ function activeTime(session) {
   return { finishedMs, runningSince };
 }
 function openTurn(turns, promptId, prompt, at3) {
-  const text = (prompt == null ? void 0 : prompt.trim()) ? truncateTo(prompt, MAX_PROMPT_LENGTH) : null;
+  const text2 = (prompt == null ? void 0 : prompt.trim()) ? truncateTo(prompt, MAX_PROMPT_LENGTH) : null;
   const existing = turns.find((turn) => turn.promptId === promptId);
   if (existing) {
-    if (!text || existing.prompt) return turns;
-    return turns.map((turn) => turn === existing ? { ...turn, prompt: text } : turn);
+    if (!text2 || existing.prompt) return turns;
+    return turns.map((turn) => turn === existing ? { ...turn, prompt: text2 } : turn);
   }
-  return capTurns([...turns, { promptId, prompt: text, startedAt: at3, endedAt: null, failed: false }]);
+  return capTurns([...turns, { promptId, prompt: text2, startedAt: at3, endedAt: null, failed: false }]);
 }
 function closeTurn(turns, promptId, at3, failed) {
   const open = [...turns].reverse().find((turn) => turn.endedAt === null);
@@ -23850,11 +23857,11 @@ function needsKindOf(notificationType) {
   if (notificationType === "idle_prompt") return "input";
   return null;
 }
-function truncate(text) {
-  return truncateTo(text, MAX_MESSAGE_LENGTH);
+function truncate(text2) {
+  return truncateTo(text2, MAX_MESSAGE_LENGTH);
 }
-function truncateTo(text, max) {
-  const trimmed = text.trim();
+function truncateTo(text2, max) {
+  const trimmed = text2.trim();
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}\u2026` : trimmed;
 }
 
@@ -23948,19 +23955,19 @@ var TranscriptUsageReader = class {
     this.pending.delete(path);
   }
   async readNow(path, kind) {
-    const text = await (0, import_terminus_node_bridge28.readTextFileIfExists)(path);
-    if (text === null) {
+    const text2 = await (0, import_terminus_node_bridge28.readTextFileIfExists)(path);
+    if (text2 === null) {
       this.files.delete(path);
       return null;
     }
     let state = this.files.get(path);
-    if (!state || text.length < state.parsed) {
+    if (!state || text2.length < state.parsed) {
       state = { parsed: 0, messages: /* @__PURE__ */ new Map(), latest: null };
       this.files.set(path, state);
     }
-    const end = text.lastIndexOf("\n") + 1;
+    const end = text2.lastIndexOf("\n") + 1;
     if (end > state.parsed) {
-      for (const line of text.slice(state.parsed, end).split("\n")) parseLine(line, state, kind);
+      for (const line of text2.slice(state.parsed, end).split("\n")) parseLine(line, state, kind);
       state.parsed = end;
     }
     return state.messages.size === 0 ? null : summarize(state);
@@ -24405,11 +24412,11 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
       const empty = body.createDiv({ cls: "terminus-inbox-empty" });
       (0, import_obsidian24.setIcon)(empty.createDiv({ cls: "terminus-inbox-empty-icon" }), "inbox");
       empty.createDiv({ cls: "terminus-inbox-empty-title", text: "No Claude sessions" });
-      const text = empty.createDiv({ cls: "terminus-inbox-empty-text" });
-      text.appendText("Type ");
+      const text2 = empty.createDiv({ cls: "terminus-inbox-empty-text" });
+      text2.appendText("Type ");
       const command = "claude";
-      text.createEl("code", { text: command });
-      text.appendText(" in a terminal. Each session gets a card here with what it's doing, what it changed, and when it needs you.");
+      text2.createEl("code", { text: command });
+      text2.appendText(" in a terminal. Each session gets a card here with what it's doing, what it changed, and when it needs you.");
     } else if (cardCount === 0) {
       const empty = body.createDiv({ cls: "terminus-inbox-empty" });
       (0, import_obsidian24.setIcon)(empty.createDiv({ cls: "terminus-inbox-empty-icon" }), "inbox");
@@ -24689,11 +24696,11 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
     const owner = owners.length === 1 ? owners[0] : "other sessions";
     const line = host.createDiv({ cls: "terminus-inbox-overlap-moved" });
     (0, import_obsidian24.setIcon)(line.createSpan({ cls: "terminus-meta-icon" }), "copy");
-    const text = line.createSpan();
-    text.createSpan({ cls: "terminus-inbox-overlap-strong", text: fileCount(elsewhere.length) });
-    text.createSpan({ text: ` this session edited ${elsewhere.length === 1 ? "is" : "are"} listed on ` });
-    text.createSpan({ cls: "terminus-inbox-overlap-strong", text: `${owner}'s card` });
-    text.createSpan({ text: `, because ${owner} changed ${elsewhere.length === 1 ? "it" : "them"} last. ` });
+    const text2 = line.createSpan();
+    text2.createSpan({ cls: "terminus-inbox-overlap-strong", text: fileCount(elsewhere.length) });
+    text2.createSpan({ text: ` this session edited ${elsewhere.length === 1 ? "is" : "are"} listed on ` });
+    text2.createSpan({ cls: "terminus-inbox-overlap-strong", text: `${owner}'s card` });
+    text2.createSpan({ text: `, because ${owner} changed ${elsewhere.length === 1 ? "it" : "them"} last. ` });
     const show = line.createEl("button", { cls: "terminus-inbox-overlap-show", text: "Show them" });
     show.addEventListener("click", (evt) => {
       evt.stopPropagation();
@@ -25027,12 +25034,12 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
       actions.createSpan({ cls: "terminus-inbox-foot-note", text: readiness.reason });
     }
     const deliver = async (mode) => {
-      const text = input.value.trim();
-      if (!text) {
+      const text2 = input.value.trim();
+      if (!text2) {
         input.focus();
         return;
       }
-      const sent = mode === "queue" ? this.plugin.queueGuidance(token, text) : await this.plugin.sendGuidance(token, text, mode === "steer");
+      const sent = mode === "queue" ? this.plugin.queueGuidance(token, text2) : await this.plugin.sendGuidance(token, text2, mode === "steer");
       if (!sent) return;
       this.ui.drafts.delete(token);
       this.ui.openComposers.delete(token);
@@ -25229,12 +25236,12 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
     const cancel = actions.createEl("button", { text: "Cancel", attr: { type: "button" } });
     const save = actions.createEl("button", { cls: "mod-cta", text: "Save", attr: { type: "button" } });
     const submit = () => {
-      const text = fields.text();
-      if (text === null) {
+      const text2 = fields.text();
+      if (text2 === null) {
         fields.textarea.focus();
         return;
       }
-      close({ comment: text, intent: fields.intent() });
+      close({ comment: text2, intent: fields.intent() });
     };
     cancel.addEventListener("click", () => close(null));
     save.addEventListener("click", submit);
@@ -25246,9 +25253,9 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
   }
   /** The in-place editor for one queued message: Enter saves, Escape
    *  cancels, leaving the box saves. Emptying it removes the message. */
-  renderQueueEditor(row, token, id, text) {
+  renderQueueEditor(row, token, id, text2) {
     const box = row.createEl("textarea", { cls: "terminus-inbox-steer-input terminus-inbox-queue-editor", attr: { rows: "2" } });
-    box.value = text;
+    box.value = text2;
     let done = false;
     const finish2 = (save) => {
       if (done) return;
@@ -25346,10 +25353,10 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
       }
       const said = body.createDiv({ cls: "terminus-inbox-feedback-line" });
       if (item.intent) said.createSpan({ cls: `terminus-inbox-feedback-intent is-${item.intent}`, text: INTENT_LABELS[item.intent] });
-      const text = item.comment || (item.intent === "keep" ? "Leave as it is" : "");
-      said.createSpan({ cls: "terminus-inbox-feedback-text", text, attr: { title: item.excerpt ? `${text}
+      const text2 = item.comment || (item.intent === "keep" ? "Leave as it is" : "");
+      said.createSpan({ cls: "terminus-inbox-feedback-text", text: text2, attr: { title: item.excerpt ? `${text2}
 
-\u201C${item.excerpt.slice(0, 300)}\u201D` : text } });
+\u201C${item.excerpt.slice(0, 300)}\u201D` : text2 } });
       const meta = body.createDiv({ cls: "terminus-inbox-feedback-meta" });
       meta.createSpan({ cls: "terminus-inbox-feedback-place", text: place, attr: { title: item.filePath } });
       if (item.rejected) meta.createSpan({ cls: "terminus-diff-stat-remove", text: "rejected" });
@@ -25359,7 +25366,7 @@ var AgentInboxView = class extends import_obsidian24.ItemView {
       });
       iconButton(actions, "x", "Remove this comment", () => this.plugin.feedbackStore.remove(item.id));
       row.draggable = true;
-      drag.bind(row, item.id, (_c2 = (_b = items[index + 1]) == null ? void 0 : _b.id) != null ? _c2 : null, text);
+      drag.bind(row, item.id, (_c2 = (_b = items[index + 1]) == null ? void 0 : _b.id) != null ? _c2 : null, text2);
     });
     const foot = queue.createDiv({ cls: "terminus-inbox-queue-foot" });
     const readiness = this.plugin.feedbackReadiness(token);
@@ -25791,12 +25798,12 @@ function statusPill(card) {
   }
 }
 function plainPreview(markdown) {
-  let text = markdown.replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s?)/gm, "");
-  for (let previous = ""; previous !== text; ) {
-    previous = text;
-    text = text.replace(/(\*\*|\*|`)(\S(?:[^]*?\S)?)\1/g, "$2");
+  let text2 = markdown.replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s?)/gm, "");
+  for (let previous = ""; previous !== text2; ) {
+    previous = text2;
+    text2 = text2.replace(/(\*\*|\*|`)(\S(?:[^]*?\S)?)\1/g, "$2");
   }
-  return text.replace(/\s+/g, " ").trim();
+  return text2.replace(/\s+/g, " ").trim();
 }
 function needsFallback(session) {
   if (session.needs === "permission") return "Claude needs your permission.";
@@ -27014,8 +27021,8 @@ ${path}` : path);
     } else if (session.status === "needs-attention" && session.needsMessage) {
       lines.push(session.needsMessage);
     } else if (session.lastMessage) {
-      const text = plainPreview(session.lastMessage);
-      lines.push(text.length > 160 ? `${text.slice(0, 160)}\u2026` : text);
+      const text2 = plainPreview(session.lastMessage);
+      lines.push(text2.length > 160 ? `${text2.slice(0, 160)}\u2026` : text2);
     }
     const files = this.plugin.pendingChangesStore.list().filter((c) => {
       var _a7;
@@ -27444,8 +27451,8 @@ function parseAxTree(result) {
   }
   return out;
 }
-function clip(text, max) {
-  return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text;
+function clip(text2, max) {
+  return text2.length > max ? `${text2.slice(0, max - 1)}\u2026` : text2;
 }
 function attributes(node) {
   const parts = [];
@@ -28606,7 +28613,7 @@ var BrowserDriver = class {
     await this.settle();
   }
   /** Replaces the field's text (or adds to it with `append`), then presses Enter with `submit`. */
-  async type(ref, text, append, submit) {
+  async type(ref, text2, append, submit) {
     const backendNodeId = this.backendNode(ref);
     const objectId = await this.resolve(backendNodeId, ref);
     await this.callOn(
@@ -28634,7 +28641,7 @@ var BrowserDriver = class {
       ref
     );
     this.emit(append ? "Added to" : "Typed into", this.label(ref), await this.centerOf(backendNodeId));
-    if (text) await this.requirePage().insertText(text);
+    if (text2) await this.requirePage().insertText(text2);
     else if (!append) await this.pressKey("Delete");
     if (submit) await this.pressKey("Enter");
     await this.settle();
@@ -29181,8 +29188,8 @@ function markupHints(window2, texts, selectors) {
     const classes = match[1].split(/\s+/).filter((c) => /^[\w-]+$/.test(c)).slice(0, 3);
     if (classes.length) selectors.push(classes.map((c) => `[class~="${c}"]`).join(""));
   }
-  const text = window2.replace(/<!--[\s\S]*?(-->|$)/g, "\n").replace(/^[^<]*?>/, "\n").replace(/<[^>]*$/, "\n").replace(/<[^>]*>/g, "\n").replace(/\{[^{}]*\}/g, "\n");
-  for (const line of decodeEntities(text).split("\n")) {
+  const text2 = window2.replace(/<!--[\s\S]*?(-->|$)/g, "\n").replace(/^[^<]*?>/, "\n").replace(/<[^>]*$/, "\n").replace(/<[^>]*>/g, "\n").replace(/\{[^{}]*\}/g, "\n");
+  for (const line of decodeEntities(text2).split("\n")) {
     const phrase = normalize(line);
     if (isPhrase(phrase) && !/[{};=]|=>/.test(phrase)) texts.push(phrase);
   }
@@ -29219,11 +29226,11 @@ function isPhrase(phrase) {
   var _a7, _b;
   return phrase.length >= 3 && ((_b = (_a7 = phrase.match(/\p{L}/gu)) == null ? void 0 : _a7.length) != null ? _b : 0) >= 3;
 }
-function normalize(text) {
-  return text.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 120);
+function normalize(text2) {
+  return text2.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 120);
 }
-function decodeEntities(text) {
-  return text.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
+function decodeEntities(text2) {
+  return text2.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
 }
 function cssString(value) {
   return value.replace(/["\\]/g, "\\$&");
@@ -29233,8 +29240,8 @@ function unique(values) {
 }
 function hintsMatchNote(hints, element) {
   const own = [element.text, element.name].map(normalize).filter((t) => t.length >= 3);
-  for (const text of hints.texts) {
-    if (own.some((t) => t.includes(text) || text.length >= 8 && text.includes(t))) return true;
+  for (const text2 of hints.texts) {
+    if (own.some((t) => t.includes(text2) || text2.length >= 8 && text2.includes(t))) return true;
   }
   return hints.selectors.includes(element.selector);
 }
@@ -29468,12 +29475,12 @@ var ReviewLayer = class {
     const add = actions.createEl("button", { cls: "mod-cta", text: "Add", attr: { type: "button" } });
     cancel.addEventListener("click", () => this.cancelComposer());
     const submit = () => {
-      const text = fields.text();
-      if (text === null) {
+      const text2 = fields.text();
+      if (text2 === null) {
         fields.textarea.focus();
         return;
       }
-      void this.addNote(pending, fields.intent(), text);
+      void this.addNote(pending, fields.intent(), text2);
     };
     add.addEventListener("click", submit);
     bindTextKeys(fields.textarea, submit, () => this.cancelComposer());
@@ -29495,7 +29502,7 @@ var ReviewLayer = class {
     card.style.left = `${left}px`;
     card.style.top = `${top}px`;
   }
-  async addNote(pending, intent, text) {
+  async addNote(pending, intent, text2) {
     var _a7, _b, _c2;
     const url = (_a7 = this.view.currentUrl()) != null ? _a7 : "";
     const query = { selector: pending.element.selector, tag: pending.element.tag, place: pending.place };
@@ -29510,7 +29517,7 @@ var ReviewLayer = class {
         sourcePath: this.browser.sourceFor(this.view, url),
         element: pending.element,
         intent,
-        text,
+        text: text2,
         screenshotPath: pending.screenshotPath,
         baseline,
         anchor: (place == null ? void 0 : place.rx) !== void 0 && place.ry !== void 0 ? { rx: place.rx, ry: place.ry } : anchorWithin(pending.point, pending.rect),
@@ -29709,10 +29716,10 @@ var ReviewLayer = class {
       const card = this.trayEl.querySelector(`[data-note="${note.id}"]`);
       if (!card) continue;
       const state = this.pins.get(note.id);
-      const text = state ? whereText(state) : "";
+      const text2 = state ? whereText(state) : "";
       const where = card.querySelector(".terminus-review-where");
-      if (where && where.textContent !== text) where.setText(text);
-      card.toggleClass("is-away", text !== "");
+      if (where && where.textContent !== text2) where.setText(text2);
+      card.toggleClass("is-away", text2 !== "");
       card.toggleClass("is-lost", (state == null ? void 0 : state.state) === "missing" || (state == null ? void 0 : state.state) === "shown" && state.lost !== void 0);
       card.toggleClass("can-retrace", state !== void 0 && state.state !== "shown" && ((_c2 = (_b = (_a7 = note.place) == null ? void 0 : _a7.trail) == null ? void 0 : _b.length) != null ? _c2 : 0) > 0);
     }
@@ -29813,9 +29820,9 @@ var ReviewLayer = class {
     for (const value of INTENTS) {
       const item = kinds.createEl("li");
       reviewIcon(item, INTENT_ICONS[value], "terminus-review-kind-icon");
-      const text = item.createSpan();
-      text.createEl("strong", { text: INTENT_LABELS[value] });
-      text.appendText(` ${INTENT_SHORT[value]}`);
+      const text2 = item.createSpan();
+      text2.createEl("strong", { text: INTENT_LABELS[value] });
+      text2.appendText(` ${INTENT_SHORT[value]}`);
     }
     const start = empty.createEl("button", { cls: "mod-cta", attr: { type: "button" } });
     reviewIcon(start, "crosshair");
@@ -29926,8 +29933,8 @@ var ReviewLayer = class {
       return;
     }
     const actions = card.createDiv({ cls: "terminus-review-card-actions" });
-    const button = (text, onClick, cta = false) => {
-      const b3 = actions.createEl("button", { text, cls: cta ? "mod-cta" : "", attr: { type: "button" } });
+    const button = (text2, onClick, cta = false) => {
+      const b3 = actions.createEl("button", { text: text2, cls: cta ? "mod-cta" : "", attr: { type: "button" } });
       b3.addEventListener("click", onClick);
     };
     if (note.intent === "keep") {
@@ -30932,9 +30939,9 @@ var AgentBrowserView = class extends import_obsidian28.ItemView {
       this.renderStrip();
     }, ACTING_MS + EDIT_LINGER_MS);
   }
-  showNotice(text) {
+  showNotice(text2) {
     var _a7, _b;
-    (_a7 = this.noticeEl) == null ? void 0 : _a7.setText(text);
+    (_a7 = this.noticeEl) == null ? void 0 : _a7.setText(text2);
     (_b = this.noticeEl) == null ? void 0 : _b.show();
   }
   /** After the user shares the browser with an agent. */
@@ -31698,7 +31705,7 @@ var GroupController = class {
   /** A new terminal in a group (starting in its folder, next to the
    *  terminal last used there) or ungrouped. */
   async newTerminal(target, focus = true, launch, placement = "tab") {
-    var _a7, _b, _c2;
+    var _a7, _b, _c2, _d;
     const { workspace } = this.plugin.app;
     const group = this.store.get(target);
     const anchorId = group ? this.store.lastLeaf(group.id) : void 0;
@@ -31708,7 +31715,7 @@ var GroupController = class {
     await leaf.setViewState({
       type: TERMINUS_VIEW_TYPE,
       active: focus,
-      state: { groupId: group == null ? void 0 : group.id, cwd: (_c2 = (_b = launch == null ? void 0 : launch.cwd) != null ? _b : group == null ? void 0 : group.folder) != null ? _c2 : void 0, customName: launch == null ? void 0 : launch.name, launch }
+      state: { groupId: group == null ? void 0 : group.id, cwd: (_c2 = (_b = launch == null ? void 0 : launch.cwd) != null ? _b : group == null ? void 0 : group.folder) != null ? _c2 : void 0, customName: launch == null ? void 0 : launch.name, color: (_d = launch == null ? void 0 : launch.color) != null ? _d : void 0, launch }
     });
     await workspace.revealLeaf(leaf);
     this.applyVisibility();
@@ -32060,15 +32067,15 @@ function formatSessionClosing(totals) {
 ${parts.join(" \xB7 ")}
 `;
 }
-function blockquote(text, marker = ">") {
-  return text.replace(/\r\n?/g, "\n").split("\n").map((line) => line.trim() ? `${marker} ${line}` : marker).join("\n");
+function blockquote(text2, marker = ">") {
+  return text2.replace(/\r\n?/g, "\n").split("\n").map((line) => line.trim() ? `${marker} ${line}` : marker).join("\n");
 }
-function escapeCell(text) {
-  return text.replace(/\|/g, "\\|").replace(/`/g, "'");
+function escapeCell(text2) {
+  return text2.replace(/\|/g, "\\|").replace(/`/g, "'");
 }
 var TAG = /(^|\s)#(?=[^\s#]*[^\s\d#])/g;
-function plainTitle(text) {
-  return text.replace(/[[\]]/g, "").replace(TAG, "$1").trim();
+function plainTitle(text2) {
+  return text2.replace(/[[\]]/g, "").replace(TAG, "$1").trim();
 }
 function yaml(value) {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n").replace(/\t/g, "\\t")}"`;
@@ -32396,9 +32403,9 @@ var SessionLog = class {
    *  line can only begin "## Turn " if this wrote it. */
   async sectionsIn(file) {
     try {
-      const text = await this.plugin.app.vault.cachedRead(file);
+      const text2 = await this.plugin.app.vault.cachedRead(file);
       let highest = 0;
-      for (const match of text.matchAll(/^## Turn (\d+)/gm)) highest = Math.max(highest, Number(match[1]));
+      for (const match of text2.matchAll(/^## Turn (\d+)/gm)) highest = Math.max(highest, Number(match[1]));
       return highest;
     } catch (e) {
       return 0;
@@ -32609,14 +32616,14 @@ var FeedbackStore = class extends TypedEmitter {
   edit(id, comment, intent) {
     const item = this.items.find((entry) => entry.id === id);
     if (!item) return;
-    const text = comment.trim();
+    const text2 = comment.trim();
     const nextIntent = item.intent && intent ? intent : item.intent;
-    if (!text && nextIntent !== "keep") {
+    if (!text2 && nextIntent !== "keep") {
       this.remove(id);
       return;
     }
-    if (item.comment === text && item.intent === nextIntent) return;
-    this.items = this.items.map((entry) => entry.id === id ? { ...entry, comment: text, intent: nextIntent } : entry);
+    if (item.comment === text2 && item.intent === nextIntent) return;
+    this.items = this.items.map((entry) => entry.id === id ? { ...entry, comment: text2, intent: nextIntent } : entry);
     this.emit("change");
   }
   /** Moves a comment to sit before `beforeId` among its session's, or to
@@ -32676,16 +32683,16 @@ var SteerQueueStore = class extends TypedEmitter {
   isPaused(token) {
     return this.paused.has(token);
   }
-  add(token, text) {
-    const trimmed = text.trim();
+  add(token, text2) {
+    const trimmed = text2.trim();
     if (!trimmed) return null;
     const item = { id: this.nextId++, text: trimmed };
     this.queues.set(token, [...this.listFor(token), item]);
     this.emit("change");
     return item;
   }
-  edit(token, id, text) {
-    const trimmed = text.trim();
+  edit(token, id, text2) {
+    const trimmed = text2.trim();
     const items = this.listFor(token);
     const at3 = items.findIndex((item) => item.id === id);
     if (at3 === -1) return;
@@ -32738,7 +32745,7 @@ var SteerQueueStore = class extends TypedEmitter {
   }
   /** A restored terminal's saved queue, paused. Silent: nothing to save. */
   restore(token, texts) {
-    const items = texts.filter((text) => text.trim()).map((text) => ({ id: this.nextId++, text }));
+    const items = texts.filter((text2) => text2.trim()).map((text2) => ({ id: this.nextId++, text: text2 }));
     if (items.length === 0) return;
     this.queues.set(token, items);
     this.paused.add(token);
@@ -32882,8 +32889,8 @@ var DelegateModal = class _DelegateModal extends import_obsidian32.Modal {
   }
   submit() {
     var _a7, _b;
-    const text = (_b = (_a7 = this.textEl) == null ? void 0 : _a7.value.trim()) != null ? _b : "";
-    this.resolve(text || null);
+    const text2 = (_b = (_a7 = this.textEl) == null ? void 0 : _a7.value.trim()) != null ? _b : "";
+    this.resolve(text2 || null);
   }
   resolve(value) {
     const resolve = this.resolvePromise;
@@ -32998,9 +33005,9 @@ var BASE_FAMILIES = ["monospace", "sans-serif", "serif"];
 function createMeasureContext() {
   return createEl("canvas").getContext("2d");
 }
-function measureWidth(ctx, family, text) {
+function measureWidth(ctx, family, text2) {
   ctx.font = `${MEASURE_FONT_SIZE}px ${family}`;
-  return ctx.measureText(text).width;
+  return ctx.measureText(text2).width;
 }
 function quoteFamily(family) {
   return `"${family.replace(/["\\]/g, "")}"`;
@@ -33293,7 +33300,7 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
     const folderSetting = new import_obsidian34.Setting(containerEl).setName("Session log folder").setDesc(
       "Where those notes go. Created if it isn't there; one note per session, named by date, time and terminal. Each note records its goal, status, branch and totals in frontmatter -- so a Bases view is dropped in alongside them, with Recent, Unfinished and By branch views. Delete the view if you'd rather not have it and it won't come back; point this at another folder and that one gets its own."
     ).addText(
-      (text) => text.setPlaceholder(DEFAULT_MULTI_AGENT_SETTINGS.sessionLogFolder).setValue(multiAgent.sessionLogFolder).onChange(async (value) => {
+      (text2) => text2.setPlaceholder(DEFAULT_MULTI_AGENT_SETTINGS.sessionLogFolder).setValue(multiAgent.sessionLogFolder).onChange(async (value) => {
         multiAgent.sessionLogFolder = value;
         await this.plugin.saveSettings();
       })
@@ -33441,7 +33448,7 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
       })
     );
     new import_obsidian34.Setting(containerEl).setName("Startup command").setDesc('Runs automatically in every new terminal once the shell is ready (e.g. "claude"). Leave blank for none.').addText(
-      (text) => text.setPlaceholder("e.g. claude").setValue(this.plugin.settings.startupCommand).onChange(async (value) => {
+      (text2) => text2.setPlaceholder("e.g. claude").setValue(this.plugin.settings.startupCommand).onChange(async (value) => {
         this.plugin.settings.startupCommand = value;
         await this.plugin.saveSettings();
       })
@@ -33453,7 +33460,7 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
       })
     );
     new import_obsidian34.Setting(containerEl).setName("Ribbon icon").setDesc(`Any Lucide icon name (e.g. "square-terminal", "terminal"). Invalid names fall back to Obsidian's default icon silently.`).addText(
-      (text) => text.setPlaceholder("square-terminal").setValue(this.plugin.settings.ribbonIcon).onChange(async (value) => {
+      (text2) => text2.setPlaceholder("square-terminal").setValue(this.plugin.settings.ribbonIcon).onChange(async (value) => {
         await this.plugin.setRibbonIcon(value.trim() || DEFAULT_SETTINGS.ribbonIcon);
       })
     );
@@ -33468,7 +33475,7 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
     new import_obsidian34.Setting(containerEl).setName("Shell binary override").setDesc(
       `Leave blank to auto-detect (your $SHELL, currently resolves to "${(0, import_terminus_node_bridge33.getEnvVar)("SHELL") || "/bin/zsh"}" if unset). Only needed if the terminal opens the wrong shell.`
     ).addText(
-      (text) => text.setPlaceholder("e.g. /bin/zsh").setValue(this.plugin.settings.shellBinOverride).onChange(async (value) => {
+      (text2) => text2.setPlaceholder("e.g. /bin/zsh").setValue(this.plugin.settings.shellBinOverride).onChange(async (value) => {
         this.plugin.settings.shellBinOverride = value.trim();
         await this.plugin.saveSettings();
       })
@@ -33476,7 +33483,7 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
     new import_obsidian34.Setting(containerEl).setName("Python 3 binary override").setDesc(
       "Leave blank to auto-detect. Only needed if the plugin can't find python3 on its own (used to allocate the terminal's pseudo-terminal)."
     ).addText(
-      (text) => text.setPlaceholder("e.g. /usr/local/bin/python3").setValue(this.plugin.settings.python3BinOverride).onChange(async (value) => {
+      (text2) => text2.setPlaceholder("e.g. /usr/local/bin/python3").setValue(this.plugin.settings.python3BinOverride).onChange(async (value) => {
         this.plugin.settings.python3BinOverride = value.trim();
         await this.plugin.saveSettings();
       })
@@ -33499,9 +33506,9 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
     let statusEl;
     const setting = new import_obsidian34.Setting(containerEl).setName("Claude Code auth token").setDesc(
       `Only needed for "Explain this" / "Suggest a fix" on failed commands, and only if those hang or fail outright -- some machines can't read Claude Code's normal Keychain-based login from a spawned background process. Run "claude setup-token" in a real terminal and paste the result here. Leave blank to keep using your regular Claude Code login. Stored as plain text in this vault's plugin data, same as any other API key field.`
-    ).addText((text) => {
-      text.inputEl.type = "password";
-      text.setPlaceholder("sk-ant-oat01-\u2026").setValue(this.plugin.settings.claudeAuthToken).onChange(async (value) => {
+    ).addText((text2) => {
+      text2.inputEl.type = "password";
+      text2.setPlaceholder("sk-ant-oat01-\u2026").setValue(this.plugin.settings.claudeAuthToken).onChange(async (value) => {
         this.plugin.settings.claudeAuthToken = value.trim();
         await this.plugin.saveSettings();
         statusEl.empty();
@@ -33568,7 +33575,7 @@ var TerminusSettingTab = class extends import_obsidian34.PluginSettingTab {
     };
     refreshWarning(current);
     customSetting.addText(
-      (text) => text.setPlaceholder("e.g. MesloLGS NF").setValue(current).onChange(async (value) => {
+      (text2) => text2.setPlaceholder("e.g. MesloLGS NF").setValue(current).onChange(async (value) => {
         const trimmed = value.trim();
         refreshWarning(trimmed);
         await this.plugin.setFontFamilyOverride(trimmed);
@@ -33905,10 +33912,10 @@ var WhatsNewModal = class _WhatsNewModal extends import_obsidian38.Modal {
     video.muted = true;
     video.addEventListener("error", () => video.remove());
     const list = contentEl.createEl("ul", { cls: "terminus-whats-new-list" });
-    const point = (title, text) => {
+    const point = (title, text2) => {
       const item = list.createEl("li");
       item.createEl("strong", { text: title });
-      item.appendText(` ${text}`);
+      item.appendText(` ${text2}`);
     };
     point("Agent inbox.", "A card per Claude session: what it's doing, what it changed, and when it needs you.");
     point("Groups.", "Keep the terminals for one piece of work together, and settle or snooze them when you're done.");
@@ -33975,10 +33982,10 @@ var WhatsNewBrowserModal = class _WhatsNewBrowserModal extends import_obsidian39
       }
     });
     const list = contentEl.createEl("ul", { cls: "terminus-whats-new-list" });
-    const point = (title, text) => {
+    const point = (title, text2) => {
       const item = list.createEl("li");
       item.createEl("strong", { text: title });
-      item.appendText(` ${text}`);
+      item.appendText(` ${text2}`);
     };
     point(
       "A browser beside the agent.",
@@ -34041,10 +34048,10 @@ var WhatsNewAgentsModal = class _WhatsNewAgentsModal extends import_obsidian40.M
       text: "Terminus now tells you when Claude needs you, and Claude can work with Terminus itself."
     });
     const list = contentEl.createEl("ul", { cls: "terminus-whats-new-list" });
-    const point = (title, text) => {
+    const point = (title, text2) => {
       const item = list.createEl("li");
       item.createEl("strong", { text: title });
-      item.appendText(` ${text}`);
+      item.appendText(` ${text2}`);
     };
     point(
       "Notifications.",
@@ -34318,10 +34325,10 @@ var BrowserApi = class {
         return this.act(caller, params, (view) => view.driver.click(requireString(params, "ref", 20), optionalBool(params, "double")));
       case "browser.type":
         return this.act(caller, params, (view) => {
-          const text = params.text;
-          if (typeof text !== "string") throw new ApiError("invalid_params", '"text" is required');
-          if (text.length > 2e4) throw new ApiError("invalid_params", '"text" is longer than 20000 characters');
-          return view.driver.type(requireString(params, "ref", 20), text, optionalBool(params, "append"), optionalBool(params, "submit"));
+          const text2 = params.text;
+          if (typeof text2 !== "string") throw new ApiError("invalid_params", '"text" is required');
+          if (text2.length > 2e4) throw new ApiError("invalid_params", '"text" is longer than 20000 characters');
+          return view.driver.type(requireString(params, "ref", 20), text2, optionalBool(params, "append"), optionalBool(params, "submit"));
         });
       case "browser.press":
         return this.act(caller, params, (view) => {
@@ -34439,9 +34446,9 @@ var BrowserApi = class {
   }
   async wait(caller, params) {
     const view = this.view(caller, params);
-    const text = optionalString(params, "text", 1e3);
+    const text2 = optionalString(params, "text", 1e3);
     const gone = optionalString(params, "gone", 1e3);
-    if (text === void 0 && gone === void 0) throw new ApiError("invalid_params", 'Give "text" to wait for, or "gone" to wait until it disappears');
+    if (text2 === void 0 && gone === void 0) throw new ApiError("invalid_params", 'Give "text" to wait for, or "gone" to wait until it disappears');
     const timeout = optionalInt(params, "timeout_ms", DEFAULT_WAIT_MS, 500, MAX_WAIT_MS);
     this.takeBrowserAction(caller);
     await view.whenReady();
@@ -34449,12 +34456,12 @@ var BrowserApi = class {
     for (; ; ) {
       if (!this.plugin.agentBrowser.views().includes(view)) throw new ApiError("closed", `${view.publicId} was closed`, 410);
       const body = await view.driver.bodyText();
-      if ((text === void 0 || body.includes(text)) && (gone === void 0 || !body.includes(gone))) {
-        view.express("love", text !== void 0 ? { doing: "Found", target: `"${text}"` } : { doing: "Gone:", target: `"${gone}"` });
+      if ((text2 === void 0 || body.includes(text2)) && (gone === void 0 || !body.includes(gone))) {
+        view.express("love", text2 !== void 0 ? { doing: "Found", target: `"${text2}"` } : { doing: "Gone:", target: `"${gone}"` });
         return this.describe(view);
       }
       if (Date.now() >= until) {
-        const what = text !== void 0 ? `"${text}" to appear` : `"${gone}" to go`;
+        const what = text2 !== void 0 ? `"${text2}" to appear` : `"${gone}" to go`;
         throw new ApiError("timeout", `Waited ${Math.round(timeout / 1e3)}s for ${what} on ${view.publicId}; call again to keep waiting`, 408);
       }
       await new Promise((resolve) => window.setTimeout(resolve, WAIT_POLL_MS));
@@ -34490,7 +34497,7 @@ var BrowserApi = class {
   reply(caller, params) {
     const view = this.view(caller, params);
     const noteId = requireString(params, "note", 20);
-    const text = requireString(params, "text", 4e3);
+    const text2 = requireString(params, "text", 4e3);
     const note = this.notesFor(view).find((n) => n.id === noteId);
     if (!note) throw new ApiError("not_found", `No note ${noteId} on ${view.publicId}. "browser notes ${view.publicId}" lists them.`, 404);
     if (note.status === "resolved") throw new ApiError("invalid_params", `${noteId} is already done`, 409);
@@ -34498,7 +34505,7 @@ var BrowserApi = class {
       throw new ApiError("invalid_params", `${noteId} is a Keep: leave that element as it is. It needs no answer.`, 409);
     }
     this.takeBrowserAction(caller);
-    const updated = this.plugin.agentBrowser.review.reply(noteId, text, caller.getDisplayText(), optionalBool(params, "fixed"));
+    const updated = this.plugin.agentBrowser.review.reply(noteId, text2, caller.getDisplayText(), optionalBool(params, "fixed"));
     return { id: view.publicId, note: this.describeNote(updated) };
   }
   notesFor(view) {
@@ -34805,22 +34812,22 @@ var AgentApi = class {
   }
   setStatus(caller, params) {
     var _a7;
-    const text = (_a7 = optionalString(params, "text", 1e3)) == null ? void 0 : _a7.replace(/\s+/g, " ").trim();
-    if (text) this.statusLines.set(caller.hookToken, text.slice(0, MAX_STATUS_LENGTH));
+    const text2 = (_a7 = optionalString(params, "text", 1e3)) == null ? void 0 : _a7.replace(/\s+/g, " ").trim();
+    if (text2) this.statusLines.set(caller.hookToken, text2.slice(0, MAX_STATUS_LENGTH));
     else this.statusLines.delete(caller.hookToken);
     this.plugin.refreshTerminusViews();
     return { status: this.statusLine(caller.hookToken) };
   }
   async prompt(caller, params) {
     const target = this.target(caller, params, false);
-    const text = requireString(params, "text");
+    const text2 = requireString(params, "text");
     const mode = optionalChoice(params, "mode", ["queue", "steer"], "queue");
     const session = this.plugin.agentSessionStore.get(target.hookToken);
     if (!(session == null ? void 0 : session.running)) throw new ApiError("no_agent", `${target.publicId} isn't running Claude`, 409);
     this.takeAction(caller);
     const message = `Message from ${caller.getDisplayText()} (Terminus terminal ${caller.publicId}):
 
-${text}`;
+${text2}`;
     if (mode === "steer") {
       const readiness = this.plugin.steerReadiness(target.hookToken);
       if (!readiness.ready) throw new ApiError("agent_blocked", `${target.publicId}: ${readiness.reason}. Use mode "queue" to send it once it's free.`, 409);
@@ -35023,13 +35030,13 @@ ${text}`;
     const result = (_b = (_a7 = this.results.get(session.token)) != null ? _a7 : session.lastMessage) != null ? _b : "(no message)";
     const childName = child ? `${child.getDisplayText()} (${child.publicId})` : delegation.childLabel;
     const outcome = session.lastTurnFailed ? "stopped with an error" : "finished";
-    const text = `${childName} ${outcome} the task you delegated: ${delegation.task.replace(/\s+/g, " ")}
+    const text2 = `${childName} ${outcome} the task you delegated: ${delegation.task.replace(/\s+/g, " ")}
 
 Its result:
 
 ${result}`;
     this.plugin.delegationStore.remove(session.token);
-    this.plugin.queueGuidance(delegation.parentToken, text);
+    this.plugin.queueGuidance(delegation.parentToken, text2);
   }
 };
 function parseRequest(request) {
@@ -35133,9 +35140,9 @@ var StaticSites = class {
     res.end(req.method === "HEAD" ? void 0 : bytes);
   }
 };
-function send(res, status, text) {
+function send(res, status, text2) {
   res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-  res.end(text);
+  res.end(text2);
 }
 
 // src/browser/AgentBrowser.ts
@@ -35744,11 +35751,11 @@ function safePath(url) {
     return url;
   }
 }
-function safeDecode(text) {
+function safeDecode(text2) {
   try {
-    return decodeURIComponent(text);
+    return decodeURIComponent(text2);
   } catch (e) {
-    return text;
+    return text2;
   }
 }
 
@@ -35790,10 +35797,10 @@ var WhatsNewReviewModal = class _WhatsNewReviewModal extends import_obsidian44.M
       }
     });
     const list = contentEl.createEl("ul", { cls: "terminus-whats-new-list" });
-    const point = (title, text) => {
+    const point = (title, text2) => {
       const item = list.createEl("li");
       item.createEl("strong", { text: title });
-      item.appendText(` ${text}`);
+      item.appendText(` ${text2}`);
     };
     point(
       "Comment on the page.",
@@ -35847,15 +35854,15 @@ var NoteKeeps = class extends TypedEmitter {
     this.nextId = 1;
   }
   add(input) {
-    const text = normalise(input.text);
-    const existing = this.keeps.find((keep2) => keep2.filePath === input.filePath && keep2.text === text);
+    const text2 = normalise(input.text);
+    const existing = this.keeps.find((keep2) => keep2.filePath === input.filePath && keep2.text === text2);
     if (existing) {
       existing.reason = input.reason || existing.reason;
       existing.broken = null;
       this.emit("change");
       return existing;
     }
-    const keep = { id: this.nextId++, filePath: input.filePath, text, line: input.line, reason: input.reason, broken: null, createdAt: this.now() };
+    const keep = { id: this.nextId++, filePath: input.filePath, text: text2, line: input.line, reason: input.reason, broken: null, createdAt: this.now() };
     this.keeps.push(keep);
     this.emit("change");
     return keep;
@@ -35900,8 +35907,8 @@ var NoteKeeps = class extends TypedEmitter {
   }
   /** The note as it stands now (after a rejected edit, say): a broken Keep
    *  whose text is back is whole again. */
-  recheck(filePath, text) {
-    const current = normalise(text);
+  recheck(filePath, text2) {
+    const current = normalise(text2);
     let changed = false;
     for (const keep of this.brokenIn(filePath)) {
       if (current.includes(keep.text)) {
@@ -35912,8 +35919,8 @@ var NoteKeeps = class extends TypedEmitter {
     if (changed) this.emit("change");
   }
 };
-function normalise(text) {
-  return text.replace(/\r\n?/g, "\n");
+function normalise(text2) {
+  return text2.replace(/\r\n?/g, "\n");
 }
 function locateKeep(doc, keep, lineOf) {
   let best = null;
@@ -35942,10 +35949,10 @@ function keepMarksExtension(keeps, vaultBasePath) {
     const list = keeps.forFile((0, import_terminus_node_bridge38.pathJoin)(vaultBasePath(), file.path));
     if (list.length === 0) return import_view2.Decoration.none;
     const doc = view.state.doc;
-    const text = doc.toString();
+    const text2 = doc.toString();
     const ranges = [];
     for (const keep of list) {
-      const at3 = locateKeep(text, keep, (offset) => doc.lineAt(offset).number);
+      const at3 = locateKeep(text2, keep, (offset) => doc.lineAt(offset).number);
       if (!at3) continue;
       ranges.push(import_view2.Decoration.widget({ widget: new LockWidget(keep, keeps), side: -1 }).range(at3.from));
       ranges.push(import_view2.Decoration.mark({ class: "terminus-keep-mark" }).range(at3.from, at3.to));
@@ -35999,10 +36006,53 @@ var LockWidget = class extends import_view2.WidgetType {
 
 // src/browser/publicApi.ts
 var import_obsidian46 = require("obsidian");
+
+// src/browser/agentLaunch.ts
+var MAX_AGENTS = 8;
+function shellArg(arg) {
+  if (arg !== "" && !/[^\w@%+=:,./-]/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+function text(value, what, max) {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${what} is required`);
+  if (value.length > max) throw new Error(`${what} is longer than ${max} characters`);
+  return value;
+}
+function agentColor(color) {
+  if (color === void 0 || color === null || color === "") return null;
+  if (typeof color !== "string") throw new Error("color must be a string");
+  const named = TERMINAL_COLOR_PALETTE.find((c) => c.name.toLowerCase() === color.trim().toLowerCase());
+  if (named) return named.value;
+  if (/^#[0-9a-f]{3,8}$/i.test(color.trim())) return color.trim();
+  throw new Error(`Unknown color "${color}"; use a palette name such as Blue, or a hex value`);
+}
+function planAgentLaunch(spec) {
+  var _a7, _b;
+  if (typeof spec !== "object" || spec === null) throw new Error("startAgents needs { group, agents }");
+  const s15 = spec;
+  const groupName = text((_a7 = s15.group) == null ? void 0 : _a7.name, "group.name", 80).trim();
+  const note = ((_b = s15.group) == null ? void 0 : _b.note) === void 0 ? null : text(s15.group.note, "group.note", 1e3);
+  if (!Array.isArray(s15.agents) || s15.agents.length === 0) throw new Error("agents must list at least one session");
+  if (s15.agents.length > MAX_AGENTS) throw new Error(`At most ${MAX_AGENTS} sessions at once`);
+  const agents = s15.agents.map((a, i8) => {
+    var _a8;
+    const what = `agents[${i8}]`;
+    const args = (_a8 = a.args) != null ? _a8 : [];
+    if (!Array.isArray(args) || args.some((x) => typeof x !== "string")) throw new Error(`${what}.args must be a list of strings`);
+    const command = ["claude", ...args.map(shellArg)].join(" ");
+    if (/[\r\n]/.test(command)) throw new Error(`${what}.args can't contain line breaks`);
+    const bypass = bypassFlagIn(args.join(" "));
+    if (bypass) throw new Error(`Terminus doesn't start sessions with ${bypass}`);
+    return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 2e4), command, color: agentColor(a.color) };
+  });
+  return { groupName, note, agents };
+}
+
+// src/browser/publicApi.ts
 var TERMINUS_API_READY_EVENT = "terminus:api-ready";
 function createTerminusApi(plugin) {
   return Object.freeze({
-    version: 1,
+    version: 2,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target, options) => {
@@ -36016,6 +36066,31 @@ function createTerminusApi(plugin) {
       } else {
         throw new Error("openInBrowser needs { siteId } or { url }");
       }
+    },
+    startAgents: async (spec) => {
+      const plan = planAgentLaunch(spec);
+      const store = plugin.groupStore;
+      const group = store.create();
+      store.rename(group.id, plan.groupName);
+      if (plan.note && plugin.app.vault.getAbstractFileByPath(plan.note)) store.setNote(group.id, plan.note);
+      const terminals = [];
+      for (const agent of plan.agents) {
+        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color });
+        if (view) terminals.push({ name: agent.name, id: view.publicId });
+      }
+      if (terminals.length === 0) {
+        store.remove(group.id);
+        throw new Error("The terminals couldn't be opened");
+      }
+      await plugin.groups.selectGroup(group.id, false);
+      await plugin.revealSidebar(false);
+      return { groupId: group.id, terminals };
+    },
+    showTerminal: async (id) => {
+      const view = plugin.groups.terminals().find((t) => t.publicId === id);
+      if (!view) return false;
+      await plugin.groups.showTab(view.leaf);
+      return true;
     }
   });
 }
@@ -36067,10 +36142,10 @@ var UrlModal = class extends import_obsidian46.Modal {
       text: "The Terminus browser opens pages on this computer only (localhost, 127.0.0.1).",
       cls: "terminus-browser-muted"
     });
-    new import_obsidian46.Setting(this.contentEl).setName("Address").addText((text) => {
-      this.input = text.inputEl;
-      text.setValue(this.value).onChange((value) => this.value = value);
-      text.inputEl.addEventListener("keydown", (event) => {
+    new import_obsidian46.Setting(this.contentEl).setName("Address").addText((text2) => {
+      this.input = text2.inputEl;
+      text2.setValue(this.value).onChange((value) => this.value = value);
+      text2.inputEl.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
           event.preventDefault();
           this.submit();
@@ -36481,8 +36556,8 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     });
     this.pendingChangesStore.on("resolved", (item) => {
       if (this.noteKeeps.brokenIn(item.diff.filePath).length === 0) return;
-      void (0, import_terminus_node_bridge39.readTextFileIfExists)(item.diff.filePath).then((text) => {
-        if (text !== null) this.noteKeeps.recheck(item.diff.filePath, text);
+      void (0, import_terminus_node_bridge39.readTextFileIfExists)(item.diff.filePath).then((text2) => {
+        if (text2 !== null) this.noteKeeps.recheck(item.diff.filePath, text2);
       });
     });
     this.noteKeeps.on("change", () => {
@@ -37086,9 +37161,9 @@ ${result}`)) return;
    * several can be sent from the inbox. Otherwise the terminal is focused
    * and the Enter is the user's. False when it couldn't be typed.
    */
-  async sendGuidance(token, text, submit) {
+  async sendGuidance(token, text2, submit) {
     const terminal = this.findTerminalView(token);
-    const message = text.trim();
+    const message = text2.trim();
     if (!terminal || !message || !this.steerReadiness(token).ready) return false;
     if (!terminal.typeIntoInput(message)) return false;
     if (submit) {
@@ -37106,10 +37181,10 @@ ${result}`)) return;
    * Claude waits on a prompt (it's only held then), so only a running
    * session with a terminal is required.
    */
-  queueGuidance(token, text) {
+  queueGuidance(token, text2) {
     const session = this.agentSessionStore.get(token);
     if (!(session == null ? void 0 : session.running) || !this.findTerminalView(token)) return false;
-    if (!this.steerQueue.add(token, text)) return false;
+    if (!this.steerQueue.add(token, text2)) return false;
     this.steerQueue.resume(token);
     return true;
   }

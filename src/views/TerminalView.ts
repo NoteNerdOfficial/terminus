@@ -128,6 +128,11 @@ function resolveMonospaceFontStack(): string {
  *  Only bothers quoting when the path actually needs it (contains a space
  *  or a shell-meaningful character) -- a plain path stays unquoted so it
  *  reads naturally for the common case. */
+/** How long to wait after typing a prompt before pressing Enter: longer for longer prompts. */
+export function submitDelay(prompt: string): number {
+  return Math.min(2000, 250 + Math.round(prompt.length / 4));
+}
+
 function shellQuoteIfNeeded(path: string): string {
   if (!/[\s'"$`\\!*?[\](){}<>|;&~]/.test(path)) return path;
   return `'${path.replace(/'/g, `'\\''`)}'`;
@@ -1233,7 +1238,17 @@ export class TerminalView extends ItemView {
     this.submitPendingPrompt = false;
     window.setTimeout(() => {
       if (!this.typeIntoInput(prompt) || !submit) return;
-      window.setTimeout(() => this.submitInput(), 250);
+      // A long prompt takes Claude a moment to take in; an Enter that
+      // arrives while it still is can be lost (seen with several sessions
+      // starting at once). So the wait grows with the prompt, and if no
+      // turn has started a little later, Enter is pressed once more.
+      window.setTimeout(() => this.submitInput(), submitDelay(prompt));
+      window.setTimeout(() => {
+        // Only while no turn has ever started and nothing is waiting on
+        // the user: an Enter must never answer a permission prompt.
+        const session = this.plugin.agentSessionStore.get(this.token);
+        if (session && session.status === "idle" && session.turnStartedAt === null && session.lastTurnEndedAt === null) this.submitInput();
+      }, submitDelay(prompt) + 3000);
     }, 300);
   }
 

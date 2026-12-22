@@ -523,7 +523,7 @@ export class GroupController {
   async newTerminal(
     target: GroupTarget,
     focus = true,
-    launch?: { command: string; prompt?: string; submit?: boolean; cwd?: string; name?: string },
+    launch?: { command: string; prompt?: string; submit?: boolean; cwd?: string; name?: string; color?: string | null },
     placement: OpenPlacement = "tab"
   ): Promise<TerminalView | null> {
     const { workspace } = this.plugin.app;
@@ -537,7 +537,7 @@ export class GroupController {
     await leaf.setViewState({
       type: TERMINUS_VIEW_TYPE,
       active: focus,
-      state: { groupId: group?.id, cwd: launch?.cwd ?? group?.folder ?? undefined, customName: launch?.name, launch },
+      state: { groupId: group?.id, cwd: launch?.cwd ?? group?.folder ?? undefined, customName: launch?.name, color: launch?.color ?? undefined, launch },
     });
     await workspace.revealLeaf(leaf);
     this.applyVisibility();

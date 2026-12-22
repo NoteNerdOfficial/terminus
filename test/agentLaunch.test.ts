@@ -1,0 +1,45 @@
+import { describe, it } from "node:test";
+import assert from "node:assert";
+import { MAX_AGENTS, agentColor, planAgentLaunch, shellArg } from "../src/browser/agentLaunch";
+
+describe("starting sessions for another plugin", () => {
+  it("quotes arguments only when they need it", () => {
+    assert.equal(shellArg("--mcp-config"), "--mcp-config");
+    assert.equal(shellArg("/vault/.obsidian/plugins/x/a.json"), "/vault/.obsidian/plugins/x/a.json");
+    assert.equal(shellArg("My vault/a b.json"), "'My vault/a b.json'");
+    assert.equal(shellArg("it's; rm -rf ~"), "'it'\\''s; rm -rf ~'");
+    assert.equal(shellArg(""), "''");
+  });
+
+  it("builds each session's command", () => {
+    const plan = planAgentLaunch({
+      group: { name: "Home screen variations", note: "Designs/Home.design" },
+      agents: [
+        { name: "Variation 1", prompt: "Make it calm", args: ["--mcp-config", "/vault/a b.json"], color: "Blue" },
+        { name: "Variation 2", prompt: "Make it bold" },
+      ],
+    });
+    assert.equal(plan.groupName, "Home screen variations");
+    assert.equal(plan.note, "Designs/Home.design");
+    assert.equal(plan.agents[0]!.command, "claude --mcp-config '/vault/a b.json'");
+    assert.match(plan.agents[0]!.color ?? "", /color-blue/);
+    assert.equal(plan.agents[1]!.command, "claude");
+    assert.equal(plan.agents[1]!.color, null);
+  });
+
+  it("refuses permission bypasses, line breaks and too many sessions", () => {
+    const one = (args: string[]) => () => planAgentLaunch({ group: { name: "g" }, agents: [{ name: "a", prompt: "p", args }] });
+    assert.throws(one(["--dangerously-skip-permissions"]), /doesn't start sessions/);
+    assert.throws(one(["--permission-mode", "bypassPermissions"]), /doesn't start sessions/);
+    assert.throws(one(["a\nb"]), /line breaks/);
+    const many = Array.from({ length: MAX_AGENTS + 1 }, (_, i) => ({ name: `a${i}`, prompt: "p" }));
+    assert.throws(() => planAgentLaunch({ group: { name: "g" }, agents: many }), /At most/);
+    assert.throws(() => planAgentLaunch({ group: { name: "" }, agents: [{ name: "a", prompt: "p" }] }), /group.name/);
+  });
+
+  it("takes palette names or hex colours only", () => {
+    assert.equal(agentColor("#ff0000"), "#ff0000");
+    assert.equal(agentColor(undefined), null);
+    assert.throws(() => agentColor("url(x)"));
+  });
+});
