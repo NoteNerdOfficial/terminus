@@ -4,6 +4,7 @@ import type { BrowserPlacement } from "./AgentBrowser";
 import { isAllowedBrowserUrl } from "./policy";
 import type { BrowserSite } from "./sites";
 import { type AgentLaunchSpec, planAgentLaunch } from "./agentLaunch";
+import { fileExistsSync } from "terminus-node-bridge";
 
 /** The workspace event Terminus fires once its API is ready, so a plugin
  *  that loaded first can register then. */
@@ -21,10 +22,11 @@ export const TERMINUS_API_READY_EVENT = "terminus:api-ready";
  *     this.register(unregister);
  *   }
  *
- * Version 2 adds startAgents.
+ * Version 2 adds startAgents. Version 3 lets each session start in a
+ * folder of its own (cwd), such as the codebase it works on.
  */
 export interface TerminusApi {
-  readonly version: 2;
+  readonly version: 3;
   /** False when this Obsidian doesn't let plugins show the browser. */
   browserAvailable(): boolean;
   /**
@@ -42,8 +44,8 @@ export interface TerminusApi {
    * Starts Claude sessions for the user, in a new group with the given
    * name, one terminal each, every one sent its first message once Claude
    * is ready. They show in the sidebar and the agent inbox like any other.
-   * Arguments that bypass permission prompts are refused. Resolves with
-   * the group and each terminal's id.
+   * Arguments that bypass permission prompts are refused, and so is a
+   * cwd that isn't there. Resolves with the group and each terminal's id.
    */
   startAgents(spec: AgentLaunchSpec): Promise<{ groupId: string; terminals: { name: string; id: string }[] }>;
   /** Brings a terminal startAgents opened to the front, by its id. False when it's gone. */
@@ -52,7 +54,7 @@ export interface TerminusApi {
 
 export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
   return Object.freeze({
-    version: 2 as const,
+    version: 3 as const,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site: BrowserSite) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target: { siteId: string } | { url: string }, options?: { placement?: BrowserPlacement }) => {
@@ -68,13 +70,15 @@ export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
     },
     startAgents: async (spec: AgentLaunchSpec) => {
       const plan = planAgentLaunch(spec);
+      // A missing folder would quietly start the session in the vault instead: refuse it.
+      for (const agent of plan.agents) if (agent.cwd && !fileExistsSync(agent.cwd)) throw new Error(`No folder at ${agent.cwd}`);
       const store = plugin.groupStore;
       const group = store.create();
       store.rename(group.id, plan.groupName);
       if (plan.note && plugin.app.vault.getAbstractFileByPath(plan.note)) store.setNote(group.id, plan.note);
       const terminals: { name: string; id: string }[] = [];
       for (const agent of plan.agents) {
-        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color });
+        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color, cwd: agent.cwd ?? undefined });
         if (view) terminals.push({ name: agent.name, id: view.publicId });
       }
       if (terminals.length === 0) {

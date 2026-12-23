@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { MAX_AGENTS, agentColor, planAgentLaunch, shellArg } from "../src/browser/agentLaunch";
+import { MAX_AGENTS, agentColor, agentCwd, planAgentLaunch, shellArg } from "../src/browser/agentLaunch";
 
 describe("starting sessions for another plugin", () => {
   it("quotes arguments only when they need it", () => {
@@ -35,6 +35,28 @@ describe("starting sessions for another plugin", () => {
     const many = Array.from({ length: MAX_AGENTS + 1 }, (_, i) => ({ name: `a${i}`, prompt: "p" }));
     assert.throws(() => planAgentLaunch({ group: { name: "g" }, agents: many }), /At most/);
     assert.throws(() => planAgentLaunch({ group: { name: "" }, agents: [{ name: "a", prompt: "p" }] }), /group.name/);
+  });
+
+  it("starts a session in the folder it asks for, or the vault", () => {
+    const plan = planAgentLaunch({
+      group: { name: "Build" },
+      agents: [
+        { name: "Build Cart", prompt: "Build it", cwd: "/Users/me/code/shop" },
+        { name: "Other", prompt: "p" },
+      ],
+    });
+    assert.equal(plan.agents[0]!.cwd, "/Users/me/code/shop");
+    assert.equal(plan.agents[1]!.cwd, null);
+  });
+
+  it("takes full paths only as a session's folder", () => {
+    assert.equal(agentCwd("C:\\code\\shop", "cwd"), "C:\\code\\shop");
+    assert.equal(agentCwd("\\\\server\\share", "cwd"), "\\\\server\\share");
+    assert.equal(agentCwd(undefined, "cwd"), null);
+    assert.throws(() => agentCwd("code/shop", "cwd"), /full path/);
+    assert.throws(() => agentCwd("~/code", "cwd"), /full path/);
+    assert.throws(() => agentCwd("/code\nrm", "cwd"), /control characters/);
+    assert.throws(() => agentCwd(42, "cwd"), /must be a string/);
   });
 
   it("takes palette names or hex colours only", () => {

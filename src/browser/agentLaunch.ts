@@ -23,6 +23,12 @@ export interface AgentLaunchSpec {
     args?: string[];
     /** A palette colour name (Red, Blue…) or a colour value; the group's colour when left out. */
     color?: string;
+    /**
+     * The folder the session starts in, as a full path, such as the codebase
+     * it works on: Claude Code then reads that project's CLAUDE.md and
+     * settings. The vault when left out. Since version 3.
+     */
+    cwd?: string;
   }[];
 }
 
@@ -31,6 +37,23 @@ export interface AgentLaunch {
   prompt: string;
   command: string;
   color: string | null;
+  /** The folder to start in, or null for the vault. */
+  cwd: string | null;
+}
+
+/** A full path on macOS, Linux or Windows (a drive or a network share). */
+function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
+}
+
+/** The folder to start a session in: a full path, or null when left out. Throws on anything else. */
+export function agentCwd(cwd: unknown, what: string): string | null {
+  if (cwd === undefined || cwd === null || cwd === "") return null;
+  if (typeof cwd !== "string") throw new Error(`${what} must be a string`);
+  if (cwd.length > 1000) throw new Error(`${what} is longer than 1000 characters`);
+  if ([...cwd].some((c) => c.charCodeAt(0) < 0x20)) throw new Error(`${what} can't contain control characters`);
+  if (!isAbsolutePath(cwd)) throw new Error(`${what} must be a full path`);
+  return cwd;
 }
 
 /** At most this many sessions in one call: a few side by side, not a swarm. */
@@ -74,7 +97,7 @@ export function planAgentLaunch(spec: unknown): { groupName: string; note: strin
     if (/[\r\n]/.test(command)) throw new Error(`${what}.args can't contain line breaks`);
     const bypass = bypassFlagIn(args.join(" "));
     if (bypass) throw new Error(`Terminus doesn't start sessions with ${bypass}`);
-    return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 20000), command, color: agentColor(a.color) };
+    return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 20000), command, color: agentColor(a.color), cwd: agentCwd(a.cwd, `${what}.cwd`) };
   });
   return { groupName, note, agents };
 }
