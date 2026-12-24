@@ -91,7 +91,7 @@ var require_fs = __commonJS({
     exports.realPathIfExists = realPathIfExists4;
     exports.fileKind = fileKind3;
     exports.readFileBytesIfExists = readFileBytesIfExists2;
-    exports.fileExistsSync = fileExistsSync6;
+    exports.fileExistsSync = fileExistsSync7;
     exports.readTextFileIfExists = readTextFileIfExists8;
     exports.writeTextFile = writeTextFile6;
     exports.writeFileBytes = writeFileBytes3;
@@ -159,7 +159,7 @@ var require_fs = __commonJS({
         throw err;
       }
     }
-    function fileExistsSync6(filePath) {
+    function fileExistsSync7(filePath) {
       return (0, fs_1.existsSync)(filePath);
     }
     function errorCode(err) {
@@ -954,7 +954,7 @@ var TerminusMenu = class {
 };
 
 // src/main.ts
-var import_terminus_node_bridge39 = __toESM(require_dist());
+var import_terminus_node_bridge40 = __toESM(require_dist());
 
 // src/server/ReviewServer.ts
 var import_terminus_node_bridge = __toESM(require_dist());
@@ -36008,6 +36008,17 @@ var LockWidget = class extends import_view2.WidgetType {
 var import_obsidian46 = require("obsidian");
 
 // src/browser/agentLaunch.ts
+function isAbsolutePath2(path) {
+  return path.startsWith("/") || /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
+}
+function agentCwd(cwd, what) {
+  if (cwd === void 0 || cwd === null || cwd === "") return null;
+  if (typeof cwd !== "string") throw new Error(`${what} must be a string`);
+  if (cwd.length > 1e3) throw new Error(`${what} is longer than 1000 characters`);
+  if ([...cwd].some((c) => c.charCodeAt(0) < 32)) throw new Error(`${what} can't contain control characters`);
+  if (!isAbsolutePath2(cwd)) throw new Error(`${what} must be a full path`);
+  return cwd;
+}
 var MAX_AGENTS = 8;
 function shellArg(arg) {
   if (arg !== "" && !/[^\w@%+=:,./-]/.test(arg)) return arg;
@@ -36043,16 +36054,17 @@ function planAgentLaunch(spec) {
     if (/[\r\n]/.test(command)) throw new Error(`${what}.args can't contain line breaks`);
     const bypass = bypassFlagIn(args.join(" "));
     if (bypass) throw new Error(`Terminus doesn't start sessions with ${bypass}`);
-    return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 2e4), command, color: agentColor(a.color) };
+    return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 2e4), command, color: agentColor(a.color), cwd: agentCwd(a.cwd, `${what}.cwd`) };
   });
   return { groupName, note, agents };
 }
 
 // src/browser/publicApi.ts
+var import_terminus_node_bridge39 = __toESM(require_dist());
 var TERMINUS_API_READY_EVENT = "terminus:api-ready";
 function createTerminusApi(plugin) {
   return Object.freeze({
-    version: 2,
+    version: 3,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target, options) => {
@@ -36068,14 +36080,16 @@ function createTerminusApi(plugin) {
       }
     },
     startAgents: async (spec) => {
+      var _a7;
       const plan = planAgentLaunch(spec);
+      for (const agent of plan.agents) if (agent.cwd && !(0, import_terminus_node_bridge39.fileExistsSync)(agent.cwd)) throw new Error(`No folder at ${agent.cwd}`);
       const store = plugin.groupStore;
       const group = store.create();
       store.rename(group.id, plan.groupName);
       if (plan.note && plugin.app.vault.getAbstractFileByPath(plan.note)) store.setNote(group.id, plan.note);
       const terminals = [];
       for (const agent of plan.agents) {
-        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color });
+        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color, cwd: (_a7 = agent.cwd) != null ? _a7 : void 0 });
         if (view) terminals.push({ name: agent.name, id: view.publicId });
       }
       if (terminals.length === 0) {
@@ -36250,7 +36264,7 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     );
     this.addSettingTab(new TerminusSettingTab(this.app, this));
     await provisionResources(this.getPluginDir());
-    this.actionLog = new ActionLog((0, import_terminus_node_bridge39.pathJoin)(this.getPluginDir(), "action-log.json"));
+    this.actionLog = new ActionLog((0, import_terminus_node_bridge40.pathJoin)(this.getPluginDir(), "action-log.json"));
     await this.actionLog.load();
     this.steerQueue.on("change", () => {
       this.app.workspace.requestSaveLayout();
@@ -36548,7 +36562,7 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     this.pendingChangesStore.on("recorded", (change) => {
       const broken = this.noteKeeps.checkEdit(change.diff.filePath, change.diff.oldText, change.diff.newText, change.panelLabel);
       if (broken.length === 0) return;
-      const name = (0, import_terminus_node_bridge39.pathBasename)(change.diff.filePath);
+      const name = (0, import_terminus_node_bridge40.pathBasename)(change.diff.filePath);
       new import_obsidian47.Notice(
         `Terminus: ${change.panelLabel} changed ${broken.length === 1 ? "text" : `${broken.length} passages`} you marked Keep in ${name}. Its edit is waiting for review.`,
         1e4
@@ -36556,7 +36570,7 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     });
     this.pendingChangesStore.on("resolved", (item) => {
       if (this.noteKeeps.brokenIn(item.diff.filePath).length === 0) return;
-      void (0, import_terminus_node_bridge39.readTextFileIfExists)(item.diff.filePath).then((text2) => {
+      void (0, import_terminus_node_bridge40.readTextFileIfExists)(item.diff.filePath).then((text2) => {
         if (text2 !== null) this.noteKeeps.recheck(item.diff.filePath, text2);
       });
     });
@@ -36938,9 +36952,9 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     if (!accepted && !await confirmCollisionReject(this.app, [oldest])) return;
     try {
       await this.pendingChangesStore.resolveItem(oldest.id, accepted);
-      new import_obsidian47.Notice(`Terminus: ${accepted ? "kept" : "reverted"} ${(0, import_terminus_node_bridge39.pathBasename)(oldest.diff.filePath)}`);
+      new import_obsidian47.Notice(`Terminus: ${accepted ? "kept" : "reverted"} ${(0, import_terminus_node_bridge40.pathBasename)(oldest.diff.filePath)}`);
     } catch (err) {
-      new import_obsidian47.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge39.pathBasename)(oldest.diff.filePath)}: ${errorMessage2(err)}`);
+      new import_obsidian47.Notice(`Terminus: failed to ${accepted ? "keep" : "revert"} ${(0, import_terminus_node_bridge40.pathBasename)(oldest.diff.filePath)}: ${errorMessage2(err)}`);
     }
   }
   async getPython3Bin() {
@@ -36968,7 +36982,7 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     return getHookBridgePath(this.app, this.manifest);
   }
   getPluginDir() {
-    return (0, import_terminus_node_bridge39.pathJoin)(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
+    return (0, import_terminus_node_bridge40.pathJoin)(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
   }
   /**
    * Every leaf of a view type, including ones Obsidian hasn't loaded yet
@@ -37235,7 +37249,7 @@ ${result}`)) return;
     if (items.length === 0 || !terminal || !this.feedbackReadiness(token).ready) return;
     const base = this.getVaultBasePath();
     const prompt = composeFeedbackPrompt(items, (absolute) => {
-      const relative = (0, import_terminus_node_bridge39.pathRelative)(base, absolute);
+      const relative = (0, import_terminus_node_bridge40.pathRelative)(base, absolute);
       return relative.startsWith("..") ? absolute : relative;
     });
     if (!terminal.typeIntoInput(prompt)) return;
