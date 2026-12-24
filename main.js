@@ -20156,6 +20156,10 @@ var TerminalView = class _TerminalView extends import_obsidian13.ItemView {
     const resourcesDir = (0, import_terminus_node_bridge18.pathJoin)(this.plugin.getPluginDir(), "resources");
     const helperPath = (0, import_terminus_node_bridge18.pathJoin)(resourcesDir, "pty_helper.py");
     const port = this.plugin.reviewServer.getPort();
+    if (!this.restoredCwd && this.plugin.openingTerminalCwd) {
+      this.restoredCwd = this.plugin.openingTerminalCwd;
+      this.plugin.openingTerminalCwd = null;
+    }
     const restoredCwdStillExists = this.restoredCwd && (0, import_terminus_node_bridge18.fileExistsSync)(this.restoredCwd);
     const cwd = restoredCwdStillExists ? this.restoredCwd : this.plugin.getVaultBasePath();
     this.spawnCwd = cwd;
@@ -31712,11 +31716,17 @@ var GroupController = class {
     const anchor = anchorId && workspace.getLeafById(anchorId) || ((_a7 = this.terminalsIn(target)[0]) == null ? void 0 : _a7.leaf);
     if (anchor) workspace.setActiveLeaf(anchor, { focus: false });
     const leaf = leafForPlacement(workspace, placement);
-    await leaf.setViewState({
-      type: TERMINUS_VIEW_TYPE,
-      active: focus,
-      state: { groupId: group == null ? void 0 : group.id, cwd: (_c2 = (_b = launch == null ? void 0 : launch.cwd) != null ? _b : group == null ? void 0 : group.folder) != null ? _c2 : void 0, customName: launch == null ? void 0 : launch.name, color: (_d = launch == null ? void 0 : launch.color) != null ? _d : void 0, launch }
-    });
+    const cwd = (_c2 = (_b = launch == null ? void 0 : launch.cwd) != null ? _b : group == null ? void 0 : group.folder) != null ? _c2 : void 0;
+    this.plugin.openingTerminalCwd = cwd != null ? cwd : null;
+    try {
+      await leaf.setViewState({
+        type: TERMINUS_VIEW_TYPE,
+        active: focus,
+        state: { groupId: group == null ? void 0 : group.id, cwd, customName: launch == null ? void 0 : launch.name, color: (_d = launch == null ? void 0 : launch.color) != null ? _d : void 0, launch }
+      });
+    } finally {
+      this.plugin.openingTerminalCwd = null;
+    }
     await workspace.revealLeaf(leaf);
     this.applyVisibility();
     return leaf.view instanceof TerminalView ? leaf.view : null;
@@ -36195,6 +36205,13 @@ var TerminusPlugin = class extends import_obsidian47.Plugin {
     super(...arguments);
     this.reviewServer = new ReviewServer();
     this.pendingChangesStore = new PendingChangesStore();
+    /**
+     * The folder the terminal being opened right now starts in, held while
+     * GroupController.newTerminal opens it. Obsidian calls a new view's
+     * setState only after its onOpen, and onOpen starts the shell, so the
+     * view's own cwd state would arrive too late for the first shell.
+     */
+    this.openingTerminalCwd = null;
     /** Each terminal's Claude session status, for the Agent inbox. */
     this.agentSessionStore = new AgentSessionStore();
     /** Tells the user when a session needs them or finishes (see notify/). */
