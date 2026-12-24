@@ -1680,6 +1680,12 @@ export class TerminalView extends ItemView {
     // A restored cwd might no longer exist (deleted/moved directory since
     // the last session) -- fall back rather than handing PtyProcess a path
     // that would make the shell's own cwd-change (or the spawn itself) fail.
+    // A terminal being opened right now gets its folder from the plugin:
+    // its own state, which carries it too, only arrives after onOpen.
+    if (!this.restoredCwd && this.plugin.openingTerminalCwd) {
+      this.restoredCwd = this.plugin.openingTerminalCwd;
+      this.plugin.openingTerminalCwd = null;
+    }
     const restoredCwdStillExists = this.restoredCwd && fileExistsSync(this.restoredCwd);
     const cwd = restoredCwdStillExists ? this.restoredCwd! : this.plugin.getVaultBasePath();
     this.spawnCwd = cwd;

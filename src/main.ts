@@ -74,6 +74,13 @@ const AUTO_REVEAL_MIN_LINES = 50;
 export default class TerminusPlugin extends Plugin {
   readonly reviewServer = new ReviewServer();
   readonly pendingChangesStore = new PendingChangesStore();
+  /**
+   * The folder the terminal being opened right now starts in, held while
+   * GroupController.newTerminal opens it. Obsidian calls a new view's
+   * setState only after its onOpen, and onOpen starts the shell, so the
+   * view's own cwd state would arrive too late for the first shell.
+   */
+  openingTerminalCwd: string | null = null;
   /** Each terminal's Claude session status, for the Agent inbox. */
   readonly agentSessionStore = new AgentSessionStore();
   /** Tells the user when a session needs them or finishes (see notify/). */

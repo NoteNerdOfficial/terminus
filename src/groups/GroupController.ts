@@ -534,11 +534,18 @@ export class GroupController {
     // A split is made off the anchor just made active, so it lands beside
     // the group's own terminal.
     const leaf = leafForPlacement(workspace, placement);
-    await leaf.setViewState({
-      type: TERMINUS_VIEW_TYPE,
-      active: focus,
-      state: { groupId: group?.id, cwd: launch?.cwd ?? group?.folder ?? undefined, customName: launch?.name, color: launch?.color ?? undefined, launch },
-    });
+    const cwd = launch?.cwd ?? group?.folder ?? undefined;
+    // Handed to the view directly too: its state arrives after its shell starts.
+    this.plugin.openingTerminalCwd = cwd ?? null;
+    try {
+      await leaf.setViewState({
+        type: TERMINUS_VIEW_TYPE,
+        active: focus,
+        state: { groupId: group?.id, cwd, customName: launch?.name, color: launch?.color ?? undefined, launch },
+      });
+    } finally {
+      this.plugin.openingTerminalCwd = null;
+    }
     await workspace.revealLeaf(leaf);
     this.applyVisibility();
     return leaf.view instanceof TerminalView ? leaf.view : null;
