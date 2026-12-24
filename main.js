@@ -36074,7 +36074,7 @@ var import_terminus_node_bridge39 = __toESM(require_dist());
 var TERMINUS_API_READY_EVENT = "terminus:api-ready";
 function createTerminusApi(plugin) {
   return Object.freeze({
-    version: 3,
+    version: 4,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target, options) => {
@@ -36114,6 +36114,24 @@ function createTerminusApi(plugin) {
       const view = plugin.groups.terminals().find((t) => t.publicId === id);
       if (!view) return false;
       await plugin.groups.showTab(view.leaf);
+      return true;
+    },
+    listAgents: () => {
+      var _a7;
+      const out = [];
+      for (const view of plugin.groups.terminals()) {
+        const status = publicStatus(plugin.agentSessionStore.get(view.hookToken));
+        if (status === "none" || status === "ended") continue;
+        const group = view.groupId ? plugin.groupStore.get(view.groupId) : void 0;
+        out.push({ id: view.publicId, name: view.getDisplayText(), group: (_a7 = group == null ? void 0 : group.name) != null ? _a7 : null, status, cwd: view.shellCwd });
+      }
+      return out;
+    },
+    sendToAgent: async (id, text2, options) => {
+      if (typeof id !== "string" || typeof text2 !== "string" || !text2.trim()) throw new Error("sendToAgent needs an id and some text");
+      const view = plugin.groups.terminals().find((t) => t.publicId === id);
+      if (!view || !plugin.queueGuidance(view.hookToken, text2)) return false;
+      if (options == null ? void 0 : options.show) await plugin.groups.showTab(view.leaf);
       return true;
     }
   });

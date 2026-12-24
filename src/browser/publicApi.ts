@@ -5,6 +5,7 @@ import { isAllowedBrowserUrl } from "./policy";
 import type { BrowserSite } from "./sites";
 import { type AgentLaunchSpec, planAgentLaunch } from "./agentLaunch";
 import { fileExistsSync } from "terminus-node-bridge";
+import { publicStatus } from "../agentApi/policy";
 
 /** The workspace event Terminus fires once its API is ready, so a plugin
  *  that loaded first can register then. */
@@ -23,10 +24,11 @@ export const TERMINUS_API_READY_EVENT = "terminus:api-ready";
  *   }
  *
  * Version 2 adds startAgents. Version 3 lets each session start in a
- * folder of its own (cwd), such as the codebase it works on.
+ * folder of its own (cwd), such as the codebase it works on. Version 4
+ * lists the Claude sessions running now and sends one a message.
  */
 export interface TerminusApi {
-  readonly version: 3;
+  readonly version: 4;
   /** False when this Obsidian doesn't let plugins show the browser. */
   browserAvailable(): boolean;
   /**
@@ -50,11 +52,32 @@ export interface TerminusApi {
   startAgents(spec: AgentLaunchSpec): Promise<{ groupId: string; terminals: { name: string; id: string }[] }>;
   /** Brings a terminal startAgents opened to the front, by its id. False when it's gone. */
   showTerminal(id: string): Promise<boolean>;
+  /** The Claude sessions running now, in every group, for the user to pick one to send a message to. */
+  listAgents(): RunningAgent[];
+  /**
+   * Sends a message to a running Claude session, as if the user had queued
+   * it from the agent inbox: it's typed in as soon as the session is free.
+   * With show, its terminal comes to the front. Resolves false when the
+   * session has ended or is gone.
+   */
+  sendToAgent(id: string, text: string, options?: { show?: boolean }): Promise<boolean>;
+}
+
+/** A Claude session running in a Terminus terminal. */
+export interface RunningAgent {
+  id: string;
+  /** The terminal's name, as the sidebar shows it. */
+  name: string;
+  /** Its group's name, or null outside a group. */
+  group: string | null;
+  status: "working" | "blocked" | "done" | "idle";
+  /** The folder its shell is in, when known. */
+  cwd: string | null;
 }
 
 export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
   return Object.freeze({
-    version: 3 as const,
+    version: 4 as const,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site: BrowserSite) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target: { siteId: string } | { url: string }, options?: { placement?: BrowserPlacement }) => {
@@ -93,6 +116,23 @@ export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
       const view = plugin.groups.terminals().find((t) => t.publicId === id);
       if (!view) return false;
       await plugin.groups.showTab(view.leaf);
+      return true;
+    },
+    listAgents: () => {
+      const out: RunningAgent[] = [];
+      for (const view of plugin.groups.terminals()) {
+        const status = publicStatus(plugin.agentSessionStore.get(view.hookToken));
+        if (status === "none" || status === "ended") continue;
+        const group = view.groupId ? plugin.groupStore.get(view.groupId) : undefined;
+        out.push({ id: view.publicId, name: view.getDisplayText(), group: group?.name ?? null, status, cwd: view.shellCwd });
+      }
+      return out;
+    },
+    sendToAgent: async (id: string, text: string, options?: { show?: boolean }) => {
+      if (typeof id !== "string" || typeof text !== "string" || !text.trim()) throw new Error("sendToAgent needs an id and some text");
+      const view = plugin.groups.terminals().find((t) => t.publicId === id);
+      if (!view || !plugin.queueGuidance(view.hookToken, text)) return false;
+      if (options?.show) await plugin.groups.showTab(view.leaf);
       return true;
     },
   });
