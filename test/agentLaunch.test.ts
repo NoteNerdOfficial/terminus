@@ -19,8 +19,7 @@ describe("starting sessions for another plugin", () => {
         { name: "Variation 2", prompt: "Make it bold" },
       ],
     });
-    assert.equal(plan.groupName, "Home screen variations");
-    assert.equal(plan.note, "Designs/Home.design");
+    assert.deepEqual(plan.group, { name: "Home screen variations", note: "Designs/Home.design" });
     assert.equal(plan.agents[0]!.command, "claude --mcp-config '/vault/a b.json'");
     assert.match(plan.agents[0]!.color ?? "", /color-blue/);
     assert.equal(plan.agents[1]!.command, "claude");
@@ -35,6 +34,15 @@ describe("starting sessions for another plugin", () => {
     const many = Array.from({ length: MAX_AGENTS + 1 }, (_, i) => ({ name: `a${i}`, prompt: "p" }));
     assert.throws(() => planAgentLaunch({ group: { name: "g" }, agents: many }), /At most/);
     assert.throws(() => planAgentLaunch({ group: { name: "" }, agents: [{ name: "a", prompt: "p" }] }), /group.name/);
+  });
+
+  it("adds to an open group by its id, which keeps its own name and note", () => {
+    const agents = [{ name: "a", prompt: "p" }];
+    assert.deepEqual(planAgentLaunch({ group: { id: "g1" }, agents }).group, { id: "g1" });
+    assert.throws(() => planAgentLaunch({ group: { id: "g1", name: "Other" }, agents }), /not both/);
+    assert.throws(() => planAgentLaunch({ group: { id: "" }, agents }), /group.id/);
+    assert.throws(() => planAgentLaunch({ group: { id: 4 }, agents }), /group.id/);
+    assert.throws(() => planAgentLaunch({ agents }), /group.name/);
   });
 
   it("starts a session in the folder it asks for, or the vault", () => {

@@ -36047,18 +36047,24 @@ function agentColor(color) {
   if (/^#[0-9a-f]{3,8}$/i.test(color.trim())) return color.trim();
   throw new Error(`Unknown color "${color}"; use a palette name such as Blue, or a hex value`);
 }
+function planGroup(group) {
+  const g2 = typeof group === "object" && group !== null ? group : {};
+  if (g2.id !== void 0) {
+    if (g2.name !== void 0 || g2.note !== void 0) throw new Error("group takes an id, or a name and note, not both");
+    return { id: text(g2.id, "group.id", 100) };
+  }
+  return { name: text(g2.name, "group.name", 80).trim(), note: g2.note === void 0 ? null : text(g2.note, "group.note", 1e3) };
+}
 function planAgentLaunch(spec) {
-  var _a7, _b;
   if (typeof spec !== "object" || spec === null) throw new Error("startAgents needs { group, agents }");
   const s15 = spec;
-  const groupName = text((_a7 = s15.group) == null ? void 0 : _a7.name, "group.name", 80).trim();
-  const note = ((_b = s15.group) == null ? void 0 : _b.note) === void 0 ? null : text(s15.group.note, "group.note", 1e3);
+  const group = planGroup(s15.group);
   if (!Array.isArray(s15.agents) || s15.agents.length === 0) throw new Error("agents must list at least one session");
   if (s15.agents.length > MAX_AGENTS) throw new Error(`At most ${MAX_AGENTS} sessions at once`);
   const agents = s15.agents.map((a, i8) => {
-    var _a8;
+    var _a7;
     const what = `agents[${i8}]`;
-    const args = (_a8 = a.args) != null ? _a8 : [];
+    const args = (_a7 = a.args) != null ? _a7 : [];
     if (!Array.isArray(args) || args.some((x) => typeof x !== "string")) throw new Error(`${what}.args must be a list of strings`);
     const command = ["claude", ...args.map(shellArg)].join(" ");
     if (/[\r\n]/.test(command)) throw new Error(`${what}.args can't contain line breaks`);
@@ -36066,7 +36072,7 @@ function planAgentLaunch(spec) {
     if (bypass) throw new Error(`Terminus doesn't start sessions with ${bypass}`);
     return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 2e4), command, color: agentColor(a.color), cwd: agentCwd(a.cwd, `${what}.cwd`) };
   });
-  return { groupName, note, agents };
+  return { group, agents };
 }
 
 // src/browser/publicApi.ts
@@ -36074,7 +36080,7 @@ var import_terminus_node_bridge39 = __toESM(require_dist());
 var TERMINUS_API_READY_EVENT = "terminus:api-ready";
 function createTerminusApi(plugin) {
   return Object.freeze({
-    version: 4,
+    version: 5,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target, options) => {
@@ -36094,21 +36100,45 @@ function createTerminusApi(plugin) {
       const plan = planAgentLaunch(spec);
       for (const agent of plan.agents) if (agent.cwd && !(0, import_terminus_node_bridge39.fileExistsSync)(agent.cwd)) throw new Error(`No folder at ${agent.cwd}`);
       const store = plugin.groupStore;
-      const group = store.create();
-      store.rename(group.id, plan.groupName);
-      if (plan.note && plugin.app.vault.getAbstractFileByPath(plan.note)) store.setNote(group.id, plan.note);
+      const added = "id" in plan.group;
+      const group = "id" in plan.group ? store.get(plan.group.id) : store.create();
+      if (!group || added && !isOpenGroup(group)) throw new Error("That group isn't open any more");
+      if ("name" in plan.group) {
+        store.rename(group.id, plan.group.name);
+        if (plan.group.note && plugin.app.vault.getAbstractFileByPath(plan.group.note)) store.setNote(group.id, plan.group.note);
+      }
+      const vault = added ? plugin.getVaultBasePath() : void 0;
       const terminals = [];
+      let shown2 = null;
       for (const agent of plan.agents) {
-        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color, cwd: (_a7 = agent.cwd) != null ? _a7 : void 0 });
-        if (view) terminals.push({ name: agent.name, id: view.publicId });
+        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color, cwd: (_a7 = agent.cwd) != null ? _a7 : vault });
+        if (!view) continue;
+        terminals.push({ name: agent.name, id: view.publicId });
+        const leafId = view.leaf.id;
+        if (added && terminals.length === 1 && leafId) shown2 = leafId;
       }
       if (terminals.length === 0) {
-        store.remove(group.id);
+        if (!added) store.remove(group.id);
         throw new Error("The terminals couldn't be opened");
       }
+      if (shown2) store.setLastLeaf(group.id, shown2);
       await plugin.groups.selectGroup(group.id, false);
       await plugin.revealSidebar(false);
       return { groupId: group.id, terminals };
+    },
+    listGroups: () => {
+      if (plugin.experience !== "multi-agent") return [];
+      const store = plugin.groupStore;
+      return store.list().filter(isOpenGroup).map((group) => ({
+        id: group.id,
+        name: group.name,
+        note: group.note,
+        active: store.activeGroupId === group.id,
+        agents: plugin.groups.terminalsIn(group.id).filter((view) => {
+          var _a7;
+          return (_a7 = plugin.agentSessionStore.get(view.hookToken)) == null ? void 0 : _a7.running;
+        }).length
+      }));
     },
     showTerminal: async (id) => {
       const view = plugin.groups.terminals().find((t) => t.publicId === id);
@@ -36117,13 +36147,13 @@ function createTerminusApi(plugin) {
       return true;
     },
     listAgents: () => {
-      var _a7;
+      var _a7, _b;
       const out = [];
       for (const view of plugin.groups.terminals()) {
         const status = publicStatus(plugin.agentSessionStore.get(view.hookToken));
         if (status === "none" || status === "ended") continue;
         const group = view.groupId ? plugin.groupStore.get(view.groupId) : void 0;
-        out.push({ id: view.publicId, name: view.getDisplayText(), group: (_a7 = group == null ? void 0 : group.name) != null ? _a7 : null, status, cwd: view.shellCwd });
+        out.push({ id: view.publicId, name: view.getDisplayText(), group: (_a7 = group == null ? void 0 : group.name) != null ? _a7 : null, groupId: (_b = group == null ? void 0 : group.id) != null ? _b : null, status, cwd: view.shellCwd });
       }
       return out;
     },

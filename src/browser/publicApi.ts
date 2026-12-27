@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, SuggestModal } from "obsidian";
+import { App, Modal, Notice, Setting, SuggestModal, type WorkspaceLeaf } from "obsidian";
 import type TerminusPlugin from "../main";
 import type { BrowserPlacement } from "./AgentBrowser";
 import { isAllowedBrowserUrl } from "./policy";
@@ -6,6 +6,7 @@ import type { BrowserSite } from "./sites";
 import { type AgentLaunchSpec, planAgentLaunch } from "./agentLaunch";
 import { fileExistsSync } from "terminus-node-bridge";
 import { publicStatus } from "../agentApi/policy";
+import { isOpenGroup } from "../state/GroupStore";
 
 /** The workspace event Terminus fires once its API is ready, so a plugin
  *  that loaded first can register then. */
@@ -25,10 +26,11 @@ export const TERMINUS_API_READY_EVENT = "terminus:api-ready";
  *
  * Version 2 adds startAgents. Version 3 lets each session start in a
  * folder of its own (cwd), such as the codebase it works on. Version 4
- * lists the Claude sessions running now and sends one a message.
+ * lists the Claude sessions running now and sends one a message. Version 5
+ * lists the open groups, and startAgents can add to one of them.
  */
 export interface TerminusApi {
-  readonly version: 4;
+  readonly version: 5;
   /** False when this Obsidian doesn't let plugins show the browser. */
   browserAvailable(): boolean;
   /**
@@ -44,12 +46,15 @@ export interface TerminusApi {
   openInBrowser(target: { siteId: string } | { url: string }, options?: { placement?: BrowserPlacement }): Promise<void>;
   /**
    * Starts Claude sessions for the user, in a new group with the given
-   * name, one terminal each, every one sent its first message once Claude
-   * is ready. They show in the sidebar and the agent inbox like any other.
+   * name or in an open one by its id, one terminal each, every one sent its
+   * first message once Claude is ready. They show in the sidebar and the agent inbox like any other.
    * Arguments that bypass permission prompts are refused, and so is a
    * cwd that isn't there. Resolves with the group and each terminal's id.
    */
   startAgents(spec: AgentLaunchSpec): Promise<{ groupId: string; terminals: { name: string; id: string }[] }>;
+  /** The groups in the sidebar's main list, in its order: not those settled
+   *  or snoozed, and none when the user doesn't have groups turned on. */
+  listGroups(): OpenGroup[];
   /** Brings a terminal startAgents opened to the front, by its id. False when it's gone. */
   showTerminal(id: string): Promise<boolean>;
   /** The Claude sessions running now, in every group, for the user to pick one to send a message to. */
@@ -63,6 +68,18 @@ export interface TerminusApi {
   sendToAgent(id: string, text: string, options?: { show?: boolean }): Promise<boolean>;
 }
 
+/** A group sessions can be started in. */
+export interface OpenGroup {
+  id: string;
+  name: string;
+  /** The vault path of its main note, or null. */
+  note: string | null;
+  /** Whether it's the selected group. */
+  active: boolean;
+  /** How many Claude sessions are running in it. */
+  agents: number;
+}
+
 /** A Claude session running in a Terminus terminal. */
 export interface RunningAgent {
   id: string;
@@ -70,6 +87,8 @@ export interface RunningAgent {
   name: string;
   /** Its group's name, or null outside a group. */
   group: string | null;
+  /** Its group's id, or null outside a group. Since version 5. */
+  groupId: string | null;
   status: "working" | "blocked" | "done" | "idle";
   /** The folder its shell is in, when known. */
   cwd: string | null;
@@ -77,7 +96,7 @@ export interface RunningAgent {
 
 export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
   return Object.freeze({
-    version: 4 as const,
+    version: 5 as const,
     browserAvailable: () => plugin.agentBrowser.available(),
     registerSite: (site: BrowserSite) => plugin.agentBrowser.registry.register(site),
     openInBrowser: async (target: { siteId: string } | { url: string }, options?: { placement?: BrowserPlacement }) => {
@@ -96,21 +115,48 @@ export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
       // A missing folder would quietly start the session in the vault instead: refuse it.
       for (const agent of plan.agents) if (agent.cwd && !fileExistsSync(agent.cwd)) throw new Error(`No folder at ${agent.cwd}`);
       const store = plugin.groupStore;
-      const group = store.create();
-      store.rename(group.id, plan.groupName);
-      if (plan.note && plugin.app.vault.getAbstractFileByPath(plan.note)) store.setNote(group.id, plan.note);
+      const added = "id" in plan.group;
+      const group = "id" in plan.group ? store.get(plan.group.id) : store.create();
+      if (!group || (added && !isOpenGroup(group))) throw new Error("That group isn't open any more");
+      if ("name" in plan.group) {
+        store.rename(group.id, plan.group.name);
+        if (plan.group.note && plugin.app.vault.getAbstractFileByPath(plan.group.note)) store.setNote(group.id, plan.group.note);
+      }
+      // Without a cwd a session starts in the vault, as promised, and not in the folder the user gave the group.
+      const vault = added ? plugin.getVaultBasePath() : undefined;
       const terminals: { name: string; id: string }[] = [];
+      let shown: string | null = null;
       for (const agent of plan.agents) {
-        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color, cwd: agent.cwd ?? undefined });
-        if (view) terminals.push({ name: agent.name, id: view.publicId });
+        const view = await plugin.groups.newTerminal(group.id, false, { command: agent.command, prompt: agent.prompt, submit: true, name: agent.name, color: agent.color, cwd: agent.cwd ?? vault });
+        if (!view) continue;
+        terminals.push({ name: agent.name, id: view.publicId });
+        // Selecting the group below shows the terminal last used in it: the first of the new ones.
+        const leafId = (view.leaf as WorkspaceLeaf & { id?: string }).id;
+        if (added && terminals.length === 1 && leafId) shown = leafId;
       }
       if (terminals.length === 0) {
-        store.remove(group.id);
+        // Only a group made for this: one that was open already is the user's.
+        if (!added) store.remove(group.id);
         throw new Error("The terminals couldn't be opened");
       }
+      if (shown) store.setLastLeaf(group.id, shown);
       await plugin.groups.selectGroup(group.id, false);
       await plugin.revealSidebar(false);
       return { groupId: group.id, terminals };
+    },
+    listGroups: () => {
+      if (plugin.experience !== "multi-agent") return [];
+      const store = plugin.groupStore;
+      return store
+        .list()
+        .filter(isOpenGroup)
+        .map((group) => ({
+          id: group.id,
+          name: group.name,
+          note: group.note,
+          active: store.activeGroupId === group.id,
+          agents: plugin.groups.terminalsIn(group.id).filter((view) => plugin.agentSessionStore.get(view.hookToken)?.running).length,
+        }));
     },
     showTerminal: async (id: string) => {
       const view = plugin.groups.terminals().find((t) => t.publicId === id);
@@ -124,7 +170,7 @@ export function createTerminusApi(plugin: TerminusPlugin): TerminusApi {
         const status = publicStatus(plugin.agentSessionStore.get(view.hookToken));
         if (status === "none" || status === "ended") continue;
         const group = view.groupId ? plugin.groupStore.get(view.groupId) : undefined;
-        out.push({ id: view.publicId, name: view.getDisplayText(), group: group?.name ?? null, status, cwd: view.shellCwd });
+        out.push({ id: view.publicId, name: view.getDisplayText(), group: group?.name ?? null, groupId: group?.id ?? null, status, cwd: view.shellCwd });
       }
       return out;
     },

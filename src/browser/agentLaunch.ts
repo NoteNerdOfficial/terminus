@@ -8,12 +8,15 @@ import { TERMINAL_COLOR_PALETTE } from "../terminal/colorPalette";
  */
 
 export interface AgentLaunchSpec {
-  /** The group the sessions open in: a new one with this name. */
-  group: {
-    name: string;
-    /** A vault path to link as the group's main note, such as the file the agents work on. */
-    note?: string;
-  };
+  /** The group the sessions open in: a new one with this name, or (since
+   *  version 5) one already open, by its id from listGroups. */
+  group:
+    | {
+        name: string;
+        /** A vault path to link as the group's main note, such as the file the agents work on. */
+        note?: string;
+      }
+    | { id: string };
   agents: {
     /** The terminal's name, such as "Variation 2". */
     name: string;
@@ -81,12 +84,24 @@ export function agentColor(color: unknown): string | null {
   throw new Error(`Unknown color "${color}"; use a palette name such as Blue, or a hex value`);
 }
 
+/** Where the sessions go: a group already open, or a new one to make. */
+export type GroupPlan = { id: string } | { name: string; note: string | null };
+
+function planGroup(group: unknown): GroupPlan {
+  const g = (typeof group === "object" && group !== null ? group : {}) as { id?: unknown; name?: unknown; note?: unknown };
+  if (g.id !== undefined) {
+    // An open group keeps its own name and notes, so asking for both is a mistake worth hearing about.
+    if (g.name !== undefined || g.note !== undefined) throw new Error("group takes an id, or a name and note, not both");
+    return { id: text(g.id, "group.id", 100) };
+  }
+  return { name: text(g.name, "group.name", 80).trim(), note: g.note === undefined ? null : text(g.note, "group.note", 1000) };
+}
+
 /** Checks a request from another plugin and builds each session's command. Throws on anything wrong. */
-export function planAgentLaunch(spec: unknown): { groupName: string; note: string | null; agents: AgentLaunch[] } {
+export function planAgentLaunch(spec: unknown): { group: GroupPlan; agents: AgentLaunch[] } {
   if (typeof spec !== "object" || spec === null) throw new Error("startAgents needs { group, agents }");
   const s = spec as Partial<AgentLaunchSpec>;
-  const groupName = text(s.group?.name, "group.name", 80).trim();
-  const note = s.group?.note === undefined ? null : text(s.group.note, "group.note", 1000);
+  const group = planGroup(s.group);
   if (!Array.isArray(s.agents) || s.agents.length === 0) throw new Error("agents must list at least one session");
   if (s.agents.length > MAX_AGENTS) throw new Error(`At most ${MAX_AGENTS} sessions at once`);
   const agents = s.agents.map((a, i) => {
@@ -99,5 +114,5 @@ export function planAgentLaunch(spec: unknown): { groupName: string; note: strin
     if (bypass) throw new Error(`Terminus doesn't start sessions with ${bypass}`);
     return { name: text(a.name, `${what}.name`, 60).trim(), prompt: text(a.prompt, `${what}.prompt`, 20000), command, color: agentColor(a.color), cwd: agentCwd(a.cwd, `${what}.cwd`) };
   });
-  return { groupName, note, agents };
+  return { group, agents };
 }
